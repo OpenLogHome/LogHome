@@ -221,12 +221,24 @@ export default {
 		// 初始化主题模式
 		initTheme() {
 			const savedTheme = window.localStorage.getItem('themeMode');
-			const themeMode = savedTheme === 'dark' ? 'dark' : 'light';
+			const systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+			const themeMode = savedTheme === 'dark' || savedTheme === 'light'
+				? savedTheme
+				: (systemDark ? 'dark' : 'light');
 			this.applyTheme(themeMode);
 
-			// 将缺失或旧的 system 值迁移为明确的项目主题。
-			if (savedTheme !== themeMode) {
-				window.localStorage.setItem('themeMode', themeMode);
+			if (window.matchMedia) {
+				const media = window.matchMedia('(prefers-color-scheme: dark)');
+				const onSystemThemeChange = (event) => {
+					if (!window.localStorage.getItem('themeMode')) {
+						this.applyTheme(event.matches ? 'dark' : 'light');
+					}
+				};
+				if (typeof media.addEventListener === 'function') {
+					media.addEventListener('change', onSystemThemeChange);
+				} else if (typeof media.addListener === 'function') {
+					media.addListener(onSystemThemeChange);
+				}
 			}
 		},
 		applyTheme(themeMode, persist = false) {
