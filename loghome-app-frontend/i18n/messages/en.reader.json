@@ -14,6 +14,7 @@
       "cannotTipOwnBook": "You can't tip your own work",
       "catalog": "Contents",
       "chapterComments": "Chapter comments",
+      "chapterCommentCount": "{{count}} comment | {{count}} comments",
       "chapterLabel": "Chapter {{chapter}}",
       "chapterLost": "Chapter not found...",
       "chapterLostToast": "Oops, the chapter is missing...",
@@ -130,6 +131,7 @@
       "writeReview": "Write a review",
       "commentFolded": "This comment is folded",
       "fromChapterTitle": "From chapter {{title}}",
+      "paragraphModified": "Original paragraph edited",
       "viewReplies": "View {{count}} replies",
       "saveAsSticker": "Save as sticker",
       "fanTotalRank": "No. {{rank}} on the all-time fan ranking",
@@ -221,6 +223,7 @@
       "progressRestored": "Reading progress restored",
       "backToTop": "Back to top",
       "commentInDevelopment": "Comments are coming soon",
+      "paragraphModifiedOrDeleted": "The original paragraph was edited or removed by the author",
       "themes": {
         "white": "Frog White",
         "yellow": "Log Yellow",
@@ -295,7 +298,7 @@
       "averageLabel": "Average score",
       "boardCycleAria": "Contribution board period",
       "boardDesc": {
-        "update": "Updated in the past 7 days",
+        "update": "Updated in the past 90 days",
         "logpower": "Ranked by reading and engagement",
         "complete": "Completed works by latest update",
         "new": "Past 3 months, ranked by LogPower"

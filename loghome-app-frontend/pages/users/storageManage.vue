@@ -5,13 +5,19 @@
 		</view>
 
 		<view class="storage-info">
+			<view class="storage-item">
+				<view class="item-header">
+					<view class="item-title">{{ $t('offline.downloadSize') }}</view>
+					<view class="item-size">{{ formatSize(downloadSize) }}</view>
+				</view>
+			</view>
 			<view class="storage-item" v-for="(item, index) in storageItems" :key="index">
 				<view class="item-header">
 					<view class="item-title">{{ $t(item.nameKey) }}</view>
 					<view class="item-size">{{ formatSize(item.size) }}</view>
 				</view>
 				<view class="item-desc">{{ $t(item.descKey) }}</view>
-				<view class="item-actions">
+				<view v-if="item.id !== 'writer'" class="item-actions">
 					<button class="action-btn" @click="clearAll(item.id)">{{ $t('settings.storageManage.clearAll') }}</button>
 				</view>
 			</view>
@@ -21,10 +27,13 @@
 
 <script>
 import { articleDB, imgDB, writerArticleDB } from '../../lib/db.js';
+import { getReaderDownloadSize } from '../../lib/offlineReader.js';
+import { localAccountId } from '../../lib/offlineSession.js';
 
 export default {
 	data() {
 		return {
+			downloadSize: 0,
 			storageItems: [
 				{
 					id: 'article',
@@ -52,21 +61,22 @@ export default {
 	},
 	onShow() {
 		this.calculateStorageSizes();
+		getReaderDownloadSize().then(size => { this.downloadSize = size; }).catch(() => {});
 	},
 	methods: {
 		async calculateStorageSizes() {
 			for (let item of this.storageItems) {
-				item.size = await this.getDBSize(item.db);
+				item.size = await this.getDBSize(item.db, item.id);
 			}
 		},
-		async getDBSize(db) {
+		async getDBSize(db, id) {
 			let totalSize = 0;
 
 			// 获取数据库中所有表
 			const tables = db.tables;
 
 			for (const table of tables) {
-				const allItems = await table.toArray();
+				const allItems = id === 'writer' ? await table.where('user_id').equals(localAccountId()).toArray() : await table.toArray();
 
 				for (const item of allItems) {
 					totalSize += this.getObjectSize(item);
@@ -96,6 +106,7 @@ export default {
 			return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 		},
 		async clearAll(dbId) {
+			if (dbId === 'writer') return;
 			uni.showModal({
 				title: this.$t('settings.storageManage.warning'),
 				content: this.$t('settings.storageManage.clearConfirm'),

@@ -9,22 +9,28 @@
 			<view v-if="showChapterFilter" slot="top" class="chapter-filter">
 				<view class="chapter-filter-bar" :class="{ filtered: articleId !== undefined }">
 					<view class="chapter-filter-btn chapter-all-btn" :class="{ active: articleId === undefined }"
-						@tap="selectAllChapters">{{ $t('reader.book.allChaptersFilter') }}</view>
+						role="button" tabindex="0" :aria-pressed="articleId === undefined ? 'true' : 'false'"
+						@tap="selectAllChapters" @keydown.enter.prevent="selectAllChapters" @keydown.space.prevent="selectAllChapters">{{ $t('reader.book.allChaptersFilter') }}</view>
 					<view class="chapter-filter-btn chapter-picker-btn" :class="{ active: articleId !== undefined }"
-						@tap="toggleChapterPanel">
+					role="button" tabindex="0" :aria-expanded="chapterPanelOpen ? 'true' : 'false'"
+					@tap="toggleChapterPanel" @keydown.enter.prevent="toggleChapterPanel" @keydown.space.prevent="toggleChapterPanel">
 						<text class="chapter-picker-label" :key="articleId === undefined ? 'placeholder' : articleId">{{ selectedChapterTitle }}</text>
-						<text class="chapter-picker-caret" :class="{ open: chapterPanelOpen }">▾</text>
+					<manga-icon name="chevronDown" class="chapter-picker-caret" :class="{ open: chapterPanelOpen }" />
 					</view>
 				</view>
-				<view class="chapter-panel-wrap" :style="{ height: chapterPanelWrapHeight }">
+				<view class="chapter-panel-wrap" :style="{ height: chapterPanelWrapHeight }" :aria-hidden="chapterPanelOpen ? null : 'true'">
 					<view class="chapter-panel" :class="{ open: chapterPanelOpen }">
 						<scroll-view scroll-y class="chapter-panel-scroll" :style="{ height: chapterPanelHeight }"
 							:scroll-into-view="chapterScrollIntoView" :scroll-with-animation="true">
 							<view v-for="chapter in chapterOptions" :key="chapter.article_id" :id="'chapter_' + chapter.article_id"
 								class="chapter-panel-item" :class="{ active: articleId == chapter.article_id }"
-								@tap="selectChapter(chapter.article_id)">
+								role="button" :tabindex="chapterPanelOpen ? 0 : -1"
+								:aria-current="articleId == chapter.article_id ? 'true' : null"
+								@tap="selectChapter(chapter.article_id)"
+								@keydown.enter.prevent="selectChapter(chapter.article_id)" @keydown.space.prevent="selectChapter(chapter.article_id)">
 								<text class="chapter-panel-title">{{ chapter.title }}</text>
-								<text v-if="articleId == chapter.article_id" class="chapter-panel-check">✓</text>
+								<text v-if="chapterCommentAmounts" class="chapter-panel-count">{{ chapterCommentCount(chapter.article_id) }}</text>
+								<manga-icon name="check" class="chapter-panel-check" />
 							</view>
 						</scroll-view>
 					</view>
@@ -101,6 +107,8 @@ import axios from 'axios'
 import commentItem from "../../components/dl-review/item.vue"
 import emojiPicker from '../../components/emoji-picker/emoji-picker.vue'
 import darkModeMixin from '@/mixins/dark-mode.js'
+import MangaIcon from '../../components/manga-icon.vue'
+import { fetchArticleCommentAmounts } from '../../common/chapter-comment-api.js'
 
 function normalizeCommentMediaUrls(value) {
 	if (typeof value === 'string') {
@@ -117,7 +125,7 @@ function normalizeCommentMediaUrls(value) {
 
 export default {
 	components: {
-		commentItem, nothing, emojiPicker
+		commentItem, nothing, emojiPicker, MangaIcon
 	},
 	mixins: [darkModeMixin],
 	data() {
@@ -137,6 +145,7 @@ export default {
 			isSubmitting: false,
 			media_urls: [], // 存储图片URL
 			chapterOptions: [],
+			chapterCommentAmounts: null,
 			chapterPanelOpen: false,
 			chapterScrollIntoView: '',
 			fanRanks: {
@@ -207,6 +216,7 @@ export default {
 			}
 			if (this.paragraphId === undefined && this.novelId) {
 				this.fetchChapterOptions();
+				this.fetchChapterCommentAmounts();
 			}
 			// 获取粉丝排名
 			if (this.novelId) {
@@ -282,8 +292,31 @@ export default {
 				})
 				.catch(() => {});
 		},
+		async fetchChapterCommentAmounts() {
+			const novelId = this.novelId;
+			if (this.componentMode || this.paragraphId !== undefined || !novelId) return;
+			const request = fetchArticleCommentAmounts(this.$baseUrl, novelId);
+			this._chapterCommentAmountsRequest = request;
+			try {
+				const amounts = await request;
+				if (this._chapterCommentAmountsRequest === request && this.novelId === novelId) {
+					this.chapterCommentAmounts = amounts;
+				}
+			} catch (_) {
+				// Keep the chapter picker usable when counts are unavailable.
+			} finally {
+				if (this._chapterCommentAmountsRequest === request) this._chapterCommentAmountsRequest = null;
+			}
+		},
+		chapterCommentCount(articleId) {
+			const count = this.chapterCommentAmounts[articleId] ?? 0;
+			return this.$tc('reader.book.chapterCommentCount', count, { count });
+		},
 		toggleChapterPanel() {
 			this.chapterPanelOpen = !this.chapterPanelOpen;
+			if (this.chapterPanelOpen && !this.chapterCommentAmounts && !this._chapterCommentAmountsRequest) {
+				this.fetchChapterCommentAmounts();
+			}
 			if (this.chapterPanelOpen && this.articleId !== undefined) {
 				this.chapterScrollIntoView = '';
 				this.$nextTick(() => {
@@ -319,6 +352,8 @@ export default {
 		pullDown() {
 			if (this.componentMode) {
 				this.$emit("hide");
+			} else {
+				this.fetchChapterCommentAmounts();
 			}
 		},
 		async delay() {
@@ -501,6 +536,15 @@ export default {
 						duration: 2000
 					});
 					let item = response.data;
+					const fallbackCento = (!item.cento && Number(item.cento_id) > 0 && this.paragraphId !== undefined)
+						? {
+							article_cento_id: item.cento_id,
+							article_id: item.article_id,
+							paragraph_id: Number(this.paragraphId),
+							paragraph: this.paragraph || '',
+							user_id: item.user_id
+						}
+						: null;
 					let commentItem = {
 						author_id: item.author_id,
 						comment_id: item.essay_comment_id,
@@ -510,14 +554,14 @@ export default {
 						userId: item.user_id,
 						sendTime: this.utc2beijing(item.comment_time),
 						sendMsg: item.content,
-						likeNum: item.likeNum,
+						likeNum: Number(item.likeNum) || 0,
 						reviewLess: [],
 						reviewNum: 0,
 						article_id: item.article_id,
 						article_title: item.article_title || '',
 						cento_id: item.cento_id,
-						cento: item.cento,
-						media_urls: this.media_urls || [],
+						cento: item.cento || fallbackCento,
+						media_urls: normalizeCommentMediaUrls(item.media_urls || this.media_urls),
 						praiseType: 3
 					}
 					this.$refs.paging.addDataFromTop([commentItem], true, true);
@@ -525,6 +569,7 @@ export default {
 					this.media_urls = []; // 清空已上传图片
 					this.isFocus = false; // 关闭焦点状态
 					this.emitCommentChanged(1);
+					if (Number(item.article_id) > 0) this.fetchChapterCommentAmounts();
 				} else {
 					// 发表回复
 					const response = await axios.post(this.$baseUrl + '/community/reply_to_novel_comment',
@@ -662,6 +707,7 @@ export default {
 					this.reviews.splice(this.reviews.indexOf(item), 1);
 					console.log("delete", item);
 					this.emitCommentChanged(-1);
+					if (Number(item.article_id) > 0) this.fetchChapterCommentAmounts();
 					break;
 				}
 				for (let subItem of item.reviewLess) {
@@ -834,8 +880,8 @@ export default {
 			}
 
 			&.active {
-				border-color: var(--manga-accent);
-				background: var(--manga-accent);
+				border-color: var(--manga-action);
+				background: var(--manga-action);
 				color: #fff;
 				font-weight: 600;
 			}
@@ -861,6 +907,7 @@ export default {
 				text-overflow: ellipsis;
 				white-space: nowrap;
 				text-align: center;
+				color: inherit;
 				padding: 0 28rpx;
 				animation: chapter-label-in 0.3s ease;
 			}
@@ -871,7 +918,8 @@ export default {
 				top: 50%;
 				transform: translateY(-50%);
 				flex: none;
-				font-size: 20rpx;
+				width: 28rpx;
+				height: 28rpx;
 				transition: transform 0.2s ease;
 
 				&.open {
@@ -952,18 +1000,34 @@ export default {
 					overflow: hidden;
 					text-overflow: ellipsis;
 					white-space: nowrap;
+					color: inherit;
+				}
+
+				.chapter-panel-count {
+					flex: none;
+					color: var(--manga-muted);
+					font-size: 22rpx;
+					font-weight: 400;
+					font-variant-numeric: tabular-nums;
+					white-space: nowrap;
 				}
 
 				.chapter-panel-check {
 					flex: none;
+					width: 26rpx;
+					height: 26rpx;
 					color: var(--manga-accent);
-					font-weight: 700;
+					visibility: hidden;
 				}
 
 				&.active {
 					background: var(--manga-bg);
 					color: var(--manga-accent);
 					font-weight: 600;
+
+					.chapter-panel-check {
+						visibility: visible;
+					}
 				}
 			}
 		}

@@ -327,6 +327,11 @@ function getEffectiveStorageBlockId(block) {
   );
 }
 
+function hasMeaningfulBlockText(value) {
+  const raw = Array.isArray(value) ? value.join("") : String(value == null ? "" : value);
+  return raw.replace(/[\s\u3000]+/g, "").length > 0;
+}
+
 function repairLegacyBlockIdsForStorage(blocks) {
   if (!Array.isArray(blocks)) {
     return {
@@ -342,23 +347,29 @@ function repairLegacyBlockIdsForStorage(blocks) {
     };
   }
 
-  // Preserve the first existing anchor. Splitting a paragraph copies its attrs;
-  // only later duplicates receive fresh ids, never renumber the whole document.
-  let maxId = blocks.reduce(
-    (maximum, block) =>
-      Math.max(
-        maximum,
-        isTextStorageBlock(block) ? getEffectiveStorageBlockId(block) || 0 : 0
-      ),
-    0
-  );
-  const used = new Set();
+  // Preserve the primary existing anchor. Splitting a paragraph copies its attrs;
+  // if split at the start of an indented paragraph (["", "　　正文"]), keep the ID on the non-empty block.
+  let maxId = 0;
+  const winnerById = new Map();
+  blocks.forEach((block, index) => {
+    if (!isTextStorageBlock(block)) return;
+    const blockId = getEffectiveStorageBlockId(block);
+    if (!blockId) return;
+    if (blockId > maxId) maxId = blockId;
+    const nonEmpty = hasMeaningfulBlockText(block.value);
+    const existing = winnerById.get(blockId);
+    if (!existing || (!existing.nonEmpty && nonEmpty)) {
+      winnerById.set(blockId, { index, nonEmpty });
+    }
+  });
   let changed = false;
-  const repaired = blocks.map((block) => {
+  const repaired = blocks.map((block, index) => {
     if (!isTextStorageBlock(block)) return block;
-    let id = getEffectiveStorageBlockId(block);
-    if (!id || used.has(id)) id = ++maxId;
-    used.add(id);
+    const effectiveId = getEffectiveStorageBlockId(block);
+    const id =
+      effectiveId && winnerById.get(effectiveId).index === index
+        ? effectiveId
+        : ++maxId;
     if (block.id === id) return block;
     changed = true;
     return { ...block, id };

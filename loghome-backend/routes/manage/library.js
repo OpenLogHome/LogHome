@@ -11,6 +11,10 @@ const {
 	calculateContentHash: calculateArticleContentHash,
 	ensureArticleParagraphIds: ensureArticleParagraphIdsForStorage,
 } = require('../../bin/articleParagraphIds.js');
+const {
+	reanchorArticleParagraphIds,
+	reconcileArticleCentos,
+} = require('../../bin/paragraphAnchorMatcher.js');
 
 /**
  * 计算内容的MD5哈希值
@@ -473,13 +477,29 @@ router.post('/update_article', auth, async function (req, res) {
 			params.push(req.body.title);
 		}
 		
+		let existingCentos = [];
+		let fixedContentForSync = null;
+		const effectiveArticleType = req.body.article_type !== undefined ? req.body.article_type : article[0].article_type;
+		const canReconcileTextParagraphs = !['spliter', 'worldVocabulary', 'mangaStrip', 'mangaPage'].includes(effectiveArticleType);
+
 		if (req.body.content !== undefined) {
-			// 使用修复后的内容（包含正常的段落ID）
-			const fixedContent = ensureArticleParagraphIds(req.body.content);
+			if (canReconcileTextParagraphs) {
+				existingCentos = await query(
+					'SELECT article_cento_id, paragraph_id, paragraph, is_delete FROM article_cento WHERE article_id = ?',
+					[req.body.article_id],
+				);
+				fixedContentForSync = reanchorArticleParagraphIds(req.body.content, {
+					previousContent: article[0].content,
+					articleType: article[0].article_type,
+					activeCentos: existingCentos,
+				}).content;
+			} else {
+				fixedContentForSync = ensureArticleParagraphIds(req.body.content);
+			}
 			updateFields.push('content = ?');
-			params.push(fixedContent);
+			params.push(fixedContentForSync);
 			// 计算新的content_hash
-			const contentHash = calculateContentHash(fixedContent);
+			const contentHash = calculateContentHash(fixedContentForSync);
 			updateFields.push('content_hash = ?');
 			params.push(contentHash);
 		}
@@ -506,9 +526,19 @@ router.post('/update_article', auth, async function (req, res) {
 		params.push(req.body.article_id);
 		
 		const sql = `UPDATE articles SET ${updateFields.join(', ')} WHERE article_id = ?`;
+		const effectiveIsDraft = req.body.is_draft !== undefined ? Number(req.body.is_draft) : Number(article[0].is_draft);
 		await withTransaction(async trx => {
 			await trx(sql, params);
 			await recordFirstPublication(req.body.article_id, trx);
+			if (canReconcileTextParagraphs && fixedContentForSync !== null && effectiveIsDraft === 0 && existingCentos.length > 0) {
+				const reconciliation = reconcileArticleCentos(existingCentos, fixedContentForSync, effectiveArticleType);
+				for (const item of reconciliation.updates) {
+					await trx(
+						'UPDATE article_cento SET paragraph_id = ? WHERE article_cento_id = ?',
+						[item.newParagraphId, item.articleCentoId],
+					);
+				}
+			}
 		}, 'admin-publish-article');
 		
 		res.json({ success: true });

@@ -84,26 +84,26 @@
 
 		<view class="page-content">
 			<view v-if="user.email == 'unbind'" class="security-banner" role="button" @tap="gotoActivate">
-				<image :src="'./static/icons/icon_activate.png'" mode="aspectFit" />
+				<img :src="'./static/icons/icon_activate.png'" alt="" />
 				<view><text class="security-title">{{ $t('me.security.title') }}</text><text class="security-description">{{ $t('me.security.desc') }}</text></view>
 				<text>{{ $t('me.security.action') }}</text>
 			</view>
 
 			<view class="box-bd">
 				<view class="item" role="button" @tap="user_profile">
-					<view class="icon"><image :src="'./static/icons/icon_my_name_tag.png'" mode="aspectFit" /></view>
+					<view class="icon"><img :src="'./static/icons/icon_my_name_tag.png'" alt="" /></view>
 					<text>{{ $t('me.quick.card') }}</text>
 				</view>
 				<view class="item" role="button" @tap="gotoFriends">
-					<view class="icon"><image :src="'./static/icons/icon_friends.png'" mode="aspectFit" /></view>
+					<view class="icon"><img :src="'./static/icons/icon_friends.png'" alt="" /></view>
 					<text>{{ $t('me.quick.friend') }}</text>
 				</view>
 				<view class="item" role="button" @tap="gotoMessages">
-					<view class="icon" :class="{ 'newMessage': hasNewMessage || hasNewPrivateMessage }"><image :src="'./static/icons/icon_info.png'" mode="aspectFit" /></view>
+					<view class="icon" :class="{ 'newMessage': hasNewMessage || hasNewPrivateMessage }"><img :src="'./static/icons/icon_info.png'" alt="" /></view>
 					<text>{{ $t('me.quick.message') }}</text>
 				</view>
 				<view class="item" role="button" @tap="gotoSettings">
-					<view class="icon"><image :src="'./static/icons/icon_setting.png'" mode="aspectFit" /></view>
+					<view class="icon"><img :src="'./static/icons/icon_setting.png'" alt="" /></view>
 					<text>{{ $t('me.quick.settings') }}</text>
 				</view>
 			</view>
@@ -135,14 +135,14 @@
 			<view class="panel services-panel">
 				<view class="section-heading"><text class="section-title">{{ $t('me.layout.moreServices') }}</text></view>
 				<view class="service-grid">
-					<navigator class="grid-item" url="/pages/bookcase/index"><image :src="'./static/icons/ender-chest.svg'" mode="aspectFit" /><text>{{ $t('me.service.collection') }}</text></navigator>
-					<navigator class="grid-item" url="/pages/users/achievements"><image :src="'./static/icons/cridit_sys_icon.png'" mode="aspectFit" /><text>{{ $t('me.service.badges') }}</text></navigator>
-					<navigator class="grid-item" url="/pages/store/index"><image :src="'./static/icons/store.png'" mode="aspectFit" /><text>{{ $t('me.service.store') }}</text></navigator>
-					<navigator class="grid-item" url="/pages/store/orders"><image :src="'./static/icons/icon_my_info.png'" mode="aspectFit" /><text>{{ $t('me.layout.orders') }}</text></navigator>
-					<navigator class="grid-item" url="/pages/apps/inviteCard"><image :src="'./static/icons/icon_share.png'" mode="aspectFit" /><text>{{ $t('me.service.invite') }}</text></navigator>
-					<navigator class="grid-item" url="/pages/apps/lab"><image :src="'./static/icons/lab.svg'" mode="aspectFit" /><text>{{ $t('me.service.lab') }}</text></navigator>
-					<navigator class="grid-item" url="/pages/apps/about"><image :src="'./static/icons/icon_about_us.png'" mode="aspectFit" /><text>{{ $t('me.service.about') }}</text></navigator>
-					<navigator v-if="user.is_admin == 1" class="grid-item" url="/pages/manage/index"><image :src="'./static/icons/icon_treecut3.png'" mode="aspectFit" /><text>{{ $t('me.service.manage') }}</text></navigator>
+					<view class="grid-item" role="button" @tap="openBookshelf"><img :src="'./static/icons/ender-chest.svg'" alt="" /><text>{{ $t('me.service.collection') }}</text></view>
+					<navigator class="grid-item" url="/pages/users/achievements"><img :src="'./static/icons/cridit_sys_icon.png'" alt="" /><text>{{ $t('me.service.badges') }}</text></navigator>
+					<navigator class="grid-item" url="/pages/store/index"><img :src="'./static/icons/store.png'" alt="" /><text>{{ $t('me.service.store') }}</text></navigator>
+					<navigator class="grid-item" url="/pages/store/orders"><img :src="'./static/icons/icon_my_info.png'" alt="" /><text>{{ $t('me.layout.orders') }}</text></navigator>
+					<navigator class="grid-item" url="/pages/apps/inviteCard"><img :src="'./static/icons/icon_share.png'" alt="" /><text>{{ $t('me.service.invite') }}</text></navigator>
+					<navigator class="grid-item" url="/pages/apps/lab"><img :src="'./static/icons/lab.svg'" alt="" /><text>{{ $t('me.service.lab') }}</text></navigator>
+					<navigator class="grid-item" url="/pages/apps/about"><img :src="'./static/icons/icon_about_us.png'" alt="" /><text>{{ $t('me.service.about') }}</text></navigator>
+					<navigator v-if="user.is_admin == 1" class="grid-item" url="/pages/manage/index"><img :src="'./static/icons/icon_treecut3.png'" alt="" /><text>{{ $t('me.service.manage') }}</text></navigator>
 				</view>
 			</view>
 		</view>
@@ -151,9 +151,12 @@
 <script>
 	// VUE2
 	import axios from 'axios'
+	import { isOffline } from '../lib/connectivity.js'
+	import { localAccountId, onlineSession, readAccountSnapshot, writeAccountSnapshot, readLocalJson } from '../lib/offlineSession.js'
 	import HonorBadge from '../components/honor-badge.vue';
 	import darkModeMixin from '@/mixins/dark-mode.js'
 	import { getRedstoneAccount } from '@/common/redstone-api.js'
+	import { openBookshelf } from '@/common/offline-tabs.js'
 	export default {
 		data() {
 			return {
@@ -251,10 +254,18 @@
 			}
 
 			// 检查token，没有token就需要登录
-			let tk = JSON.parse(window.localStorage.getItem('token'));
-			if (tk) tk = tk.tk;
+			const accountId = localAccountId();
+			const { token: tk } = onlineSession();
+			const legacyProfile = accountId && readLocalJson('LogHomeUserInfo');
+			const cachedProfile = readAccountSnapshot('profile', accountId) ||
+				(Number(legacyProfile?.user_id) === accountId && accountId ? legacyProfile : null);
 			let _this = this;
-			if (tk == null) {
+			this.user = cachedProfile || {};
+			if (isOffline() || (!tk && cachedProfile)) {
+				uni.hideLoading();
+				return;
+			}
+			if (!tk) {
 				this.$isFromLogin = true;
 				uni.navigateTo({
 					url: './users/login?msg=' + 'unAuthorized'
@@ -264,18 +275,20 @@
 			}
 			//获取用户资料
 			axios.get(this.$baseUrl + '/users/userprofile', {
+				timeout: 6500,
 				headers: {
 					'Content-Type': 'application/json', //设置请求头请求格式为JSON
 					'Authorization': tk //设置token 其中K名要和后端协调好
 				}
 			}).then((res) => {
-				console.log('userprofile', res.data);
+				if (accountId !== localAccountId()) return;
+				writeAccountSnapshot('profile', res.data, accountId);
 				_this.user = JSON.parse(JSON.stringify(res.data));
 				if (window.localStorage.getItem('messages') == "") {
 					window.localStorage.setItem('messages', "[]");
 				}
 				//检查是否有新消息
-				let curMessage = JSON.parse(window.localStorage.getItem('messages'));
+				let curMessage = readLocalJson('messages', []);
 				for (let item of curMessage) {
 					if (item.is_read == 0 && item.to_id == _this.user.user_id) {
 						this.hasNewMessage = true;
@@ -296,30 +309,19 @@
 
 				// 做下本地缓存，在网络不佳的情况下先获取本地数据
 				window.localStorage.setItem("LogHomeUserInfo", JSON.stringify(res.data));
-			}).catch(function(error) {
-				uni.hideLoading();
-				// 如果鉴权失败说明token失效，则重新登录
-				if (error.message == "Request failed with status code 401") {
-					window.localStorage.removeItem('token');
-					this.$isFromLogin = true;
-					uni.navigateTo({
-						url: './users/login?msg=' + 'unAuthorized'
-					});
-				} else {
-					//在网络不佳的情况下先获取本地数据
-					let localData = window.localStorage.getItem("LogHomeUserInfo");
-					if (localData) {
-						localData = JSON.parse(localData);
-						_this.user = localData;
-					}
-				}
-			})
+			}).catch(error => {
+				if (error?.response?.status !== 401 || accountId !== localAccountId()) return;
+				window.localStorage.removeItem('token');
+				this.$isFromLogin = true;
+				uni.navigateTo({ url: './users/login?msg=unAuthorized' });
+			}).finally(() => uni.hideLoading());
 
 			this.checkTreePlant();
 			this.refreshResources();
 			this.refreshRedstoneBalance();
 		},
 		methods: {
+			openBookshelf,
 			gotoMembership() {
 				const tier = this.membershipInfo.theme === 'super' ? 'super' : 'standard';
 				uni.navigateTo({
@@ -593,9 +595,9 @@
 		display: flex; flex-direction: column; align-items: center; justify-content: center;
 		min-width: 0; min-height: 100rpx; gap: 16rpx; text-align: center;
 		&:active { opacity: .65; }
-		.icon { width: 48rpx; height: 48rpx; image { display: block; width: 100%; height: 100%; image-rendering: pixelated; } }
-		.icon.newMessage image { animation: mail-bounce 1s ease-in-out infinite; transform-origin: 50% 100%; }
-		@media (prefers-reduced-motion: reduce) { .icon.newMessage image { animation: none; } }
+		.icon { width: 48rpx; height: 48rpx; img { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; } }
+		.icon.newMessage img { animation: mail-bounce 1s ease-in-out infinite; transform-origin: 50% 100%; }
+		@media (prefers-reduced-motion: reduce) { .icon.newMessage img { animation: none; } }
 	}
 }
 @keyframes mail-bounce {
@@ -609,7 +611,7 @@
 .page-content { padding: 0 28rpx; }
 .panel { display: block; margin-top: 18rpx; border-radius: 18rpx; background: var(--me-surface); overflow: hidden; }
 .service-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.grid-item { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 110rpx; gap: 16rpx; text-align: center; image { width: 48rpx; height: 48rpx; object-fit: contain; image-rendering: pixelated; } text { padding: 0 4rpx; overflow-wrap: anywhere; } }
+.grid-item { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 110rpx; gap: 16rpx; text-align: center; img { width: 48rpx; height: 48rpx; object-fit: contain; image-rendering: pixelated; } text { padding: 0 4rpx; overflow-wrap: anywhere; } }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; padding: 24rpx 24rpx 0; }
 .section-title { font-size: 29rpx; font-weight: 600; }
 .section-link { display: flex; align-items: center; gap: 5rpx; font-size: 21rpx; color: var(--me-muted); }
@@ -654,7 +656,7 @@
 	.wallet-label, .wallet-hint { width: 100%; min-height: 0; line-height: 1.35; }
 }
 .service-grid { padding: 12rpx 8rpx 18rpx; row-gap: 12rpx; .grid-item { padding: 14rpx 0; } }
-.security-banner { display: flex; align-items: center; gap: 14rpx; margin: 0 0 18rpx; padding: 18rpx; border-radius: 16rpx; background: var(--me-soft); color: var(--me-accent); font-size: 20rpx; image { width: 40rpx; height: 40rpx; flex-shrink: 0; } > view { flex: 1; min-width: 0; } > text { flex-shrink: 0; } }
+.security-banner { display: flex; align-items: center; gap: 14rpx; margin: 0 0 18rpx; padding: 18rpx; border-radius: 16rpx; background: var(--me-soft); color: var(--me-accent); font-size: 20rpx; img { width: 40rpx; height: 40rpx; flex-shrink: 0; object-fit: contain; } > view { flex: 1; min-width: 0; } > text { flex-shrink: 0; } }
 .security-title, .security-description { display: block; }
 .security-title { font-size: 22rpx; font-weight: 500; }
 .security-description { margin-top: 4rpx; font-size: 19rpx; opacity: .8; }

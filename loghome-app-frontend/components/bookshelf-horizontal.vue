@@ -49,10 +49,15 @@
 
 <script>
 import axios from 'axios'
+import { isOffline } from '../lib/connectivity.js'
+import { openBookshelf } from '../common/offline-tabs.js'
+import { localAccountId, onlineSession, readAccountSnapshot, writeAccountSnapshot } from '../lib/offlineSession.js'
+import { getCachedFavorites, refreshFavorites } from '../lib/offlineFavorites.js'
+import { getOfflineReaderUrl, getLocalShelfBooks, mergeShelfHistory } from '../lib/offlineReader.js'
 import { articleDB } from '../lib/db.js'
 import HaycraftMark from './haycraft-mark.vue'
 
-const BOOKSHELF_HORIZONTAL_CACHE_KEY = 'LogHomeBookshelfHorizontal'
+
 
 export default {
 	name: 'BookshelfHorizontal',
@@ -83,68 +88,22 @@ export default {
 			return Boolean(book && book.novel_type === 'world')
 		},
 		restoreCachedBookshelf() {
-			let restored = false
-			try {
-				const cachedPayload = JSON.parse(window.localStorage.getItem(BOOKSHELF_HORIZONTAL_CACHE_KEY) || 'null')
-				const cachedSortedBooks = Array.isArray(cachedPayload)
-					? cachedPayload
-					: (Array.isArray(cachedPayload?.sortedBooks) ? cachedPayload.sortedBooks : [])
-				const cachedUpdateInfoEntries = Array.isArray(cachedPayload?.updateInfoEntries)
-					? cachedPayload.updateInfoEntries
-					: []
-				if (Array.isArray(cachedSortedBooks) && cachedSortedBooks.length > 0) {
-					this.sortedBooks = cachedSortedBooks
-					if (cachedUpdateInfoEntries.length > 0) {
-						this.updateInfo = new Map(cachedUpdateInfoEntries)
-					} else {
-						const nextUpdateInfo = new Map()
-						cachedSortedBooks.forEach((book) => {
-							if (book && book.novel_id && book.updateInfo && book.updateInfo.has_updates) {
-								nextUpdateInfo.set(book.novel_id, book.updateInfo)
-							}
-						})
-						this.updateInfo = nextUpdateInfo
-					}
-					restored = true
-				}
-			} catch (error) {
-				console.error('restoreCachedBookshelf failed:', error)
-			}
-
-			try {
-				const cachedLikedBooks = JSON.parse(window.localStorage.getItem("LogHomeLikedBooks") || 'null')
-				const cachedHistoryBooks = JSON.parse(window.localStorage.getItem("loghomeReaderHistory") || 'null')
-				if (Array.isArray(cachedLikedBooks)) {
-					this.likedBooks = cachedLikedBooks
-				}
-				if (Array.isArray(cachedHistoryBooks)) {
-					this.historyBooks = [...cachedHistoryBooks].reverse()
-				}
-				if (this.likedBooks.length > 0 || this.historyBooks.length > 0) {
-					this.sortBooksByHistory()
-					restored = this.sortedBooks.length > 0
-				}
-			} catch (error) {
-				console.error('restoreCachedBookshelf fallback failed:', error)
-			}
-
-			return restored
+			const accountId = localAccountId();
+			this.likedBooks = getCachedFavorites(accountId) || [];
+			this.historyBooks = readAccountSnapshot('history', accountId, []);
+			const cached = readAccountSnapshot('bookshelfPreview', accountId);
+			this.updateInfo = new Map(cached?.updateInfoEntries || []);
+			this.sortBooksByHistory();
 		},
 		persistCachedBookshelf() {
-			try {
-				window.localStorage.setItem(BOOKSHELF_HORIZONTAL_CACHE_KEY, JSON.stringify({
-					sortedBooks: this.sortedBooks,
-					updateInfoEntries: Array.from(this.updateInfo.entries())
-				}))
-			} catch (error) {
-				console.error('persistCachedBookshelf failed:', error)
-			}
+			writeAccountSnapshot('bookshelfPreview', { updateInfoEntries: Array.from(this.updateInfo.entries()) });
 		},
 		// 加载书籍数据
 		async loadBooks() {
 			const loadVersion = ++this.loadVersion
+			const accountId = localAccountId()
 			try {
-				this.isOffline = false
+				this.isOffline = isOffline()
 				this.restoreCachedBookshelf()
 				// 并行获取收藏书籍和阅读历史
 				await Promise.all([
@@ -152,12 +111,12 @@ export default {
 					this.getHistoryBooks()
 				])
 				// 检查书籍更新
-				if (loadVersion !== this.loadVersion) return
+				if (loadVersion !== this.loadVersion || accountId !== localAccountId()) return
 				// 合并并排序书籍
 				this.sortBooksByHistory()
 				this.persistCachedBookshelf()
 				this.updateInfo = await this.fetchBooksUpdateInfo(this.likedBooks)
-				if (loadVersion !== this.loadVersion) return
+				if (loadVersion !== this.loadVersion || accountId !== localAccountId()) return
 				this.sortBooksByHistory()
 				this.persistCachedBookshelf()
 			} catch (error) {
@@ -166,88 +125,36 @@ export default {
 		},
 		
 		// 获取收藏的书籍
-		getLikedBooks() {
-			return new Promise((resolve, reject) => {
-				let tk = JSON.parse(window.localStorage.getItem('token'))
-				if (tk) tk = tk.tk
-				
-				axios.get(this.$baseUrl + '/bookcase/get_likes_of', {
-					headers: {
-						'Content-Type': 'application/json',
-						'Authorization': "Bearer " + tk
-					}
-				}).then((res) => {
-					this.likedBooks = res.data || []
-					// 缓存到本地
-					window.localStorage.setItem("LogHomeLikedBooks", JSON.stringify(res.data))
-					resolve()
-				}).catch((error) => {
-					console.log('获取收藏书籍失败:', error)
-					if (error.message == "Request failed with status code 401") {
-						window.localStorage.removeItem('token')
-						// 可以触发登录跳转
-					} else {
-						// 获取本地缓存数据
-						this.isOffline = true
-						let localData = window.localStorage.getItem("LogHomeLikedBooks")
-						if (localData) {
-							this.likedBooks = JSON.parse(localData) || []
-						}
-					}
-					resolve()
-				})
-			})
+		async getLikedBooks() {
+			const userId = localAccountId();
+			try {
+				const books = await refreshFavorites(this.$baseUrl);
+				if (books && userId === localAccountId()) this.likedBooks = books;
+			} catch (_) {
+				this.isOffline = isOffline();
+			}
 		},
-		
-		// 获取阅读历史
-		getHistoryBooks() {
-			return new Promise((resolve) => {
-				let tk = JSON.parse(window.localStorage.getItem('token'))
-				if (tk) tk = tk.tk
-				
-				if (!tk) {
-					let readerHistory = JSON.parse(window.localStorage.getItem("loghomeReaderHistory"))
-					if (readerHistory != null) {
-						readerHistory.reverse()
-						this.historyBooks = readerHistory
-					}
-					resolve()
-					return
-				}
-				
-				axios.get(this.$baseUrl + '/library/reading_history', {
-					headers: {
-						'Content-Type': 'application/json',
-						'Authorization': 'Bearer ' + tk
-					}
-				}).then((res) => {
-					if (Array.isArray(res.data) && res.data.length > 0) {
-						this.historyBooks = res.data
-						window.localStorage.setItem("loghomeReaderHistory", JSON.stringify(res.data))
-						resolve()
-						return
-					}
-					
-					let readerHistory = JSON.parse(window.localStorage.getItem("loghomeReaderHistory"))
-					if (readerHistory != null) {
-						readerHistory.reverse()
-						this.historyBooks = readerHistory
-					}
-					resolve()
-				}).catch((error) => {
-					if (error && error.message == "Request failed with status code 401") {
-						window.localStorage.removeItem('token')
-					}
-					let readerHistory = JSON.parse(window.localStorage.getItem("loghomeReaderHistory"))
-					if (readerHistory != null) {
-						readerHistory.reverse()
-						this.historyBooks = readerHistory
-					}
-					resolve()
-				})
-			})
+		async getHistoryBooks() {
+			const userId = localAccountId();
+			const { token } = onlineSession();
+			const history = readAccountSnapshot('history', userId, []);
+			const localBooks = await getLocalShelfBooks(userId).catch(() => []);
+			if (userId !== localAccountId()) return;
+			this.historyBooks = mergeShelfHistory(history, localBooks);
+			if (!token || isOffline()) return;
+			try {
+				const res = await axios.get(this.$baseUrl + '/library/reading_history', {
+					headers: { Authorization: 'Bearer ' + token }, timeout: 6500
+				});
+				if (userId !== localAccountId() || !Array.isArray(res.data)) return;
+				const merged = mergeShelfHistory(res.data, history);
+				this.historyBooks = mergeShelfHistory(merged, localBooks);
+				writeAccountSnapshot('history', merged, userId);
+			} catch (_) {
+				this.isOffline = isOffline();
+			}
 		},
-		
+
 		// 检查书籍更新
 		async fetchBooksUpdateInfo(books = []) {
 			if (this.isOffline || !Array.isArray(books) || books.length === 0) return new Map()
@@ -372,32 +279,18 @@ export default {
 		
 		// 阅读书籍
 		async readBook(novel_id) {
-			if (novel_id > 0) {
-				if (this.isOffline) {
-					// 离线模式处理
-					let history = 0
-					let readingHistory = window.localStorage.getItem("ReaderHistory_" + novel_id)
-					if (readingHistory != null) {
-						history = readingHistory
-					}
-					// 这里需要根据实际情况处理离线阅读
-					uni.showToast({
-						title: this.$t('library.shelf.offlineMode'),
-						icon: 'none'
-					})
-				} else {
-					uni.navigateTo({
-						url: '/pages/readers/bookInfo?id=' + novel_id + '&from=bookshelf'
-					})
-				}
+			if (!(Number(novel_id) > 0)) return;
+			if (this.isOffline || isOffline()) {
+				const url = await getOfflineReaderUrl(novel_id).catch(() => '');
+				uni.navigateTo({ url: url || '/pages/readers/allArticles?id=' + Number(novel_id) });
+				return;
 			}
+			uni.navigateTo({ url: '/pages/readers/bookInfo?id=' + novel_id + '&from=bookshelf' });
 		},
-		
+
 		// 跳转到书架页面
 		gotoBookcase() {
-			uni.navigateTo({
-				url: '/pages/bookcase/index'
-			})
+			openBookshelf()
 		},
 		
 		// 图片加载失败处理

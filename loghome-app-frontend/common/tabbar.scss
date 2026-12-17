@@ -1,17 +1,50 @@
-/* Shared H5 tab bar skin. Preserve the framework's icon, badge and safe-area layout. */
+/* UniApp renders inline colors for the H5 tab bar and labels. */
+uni-tabbar {
+	--tabbar-selected-color: #276442;
+}
+
 uni-tabbar .uni-tabbar {
 	border-radius: 28rpx 28rpx 0 0;
 	box-shadow: 0 -6rpx 26rpx rgba(69, 55, 34, .04);
 	.uni-tabbar-border { display: none; }
 	.uni-tabbar__label { position: relative; }
 }
+
+html.dark-mode uni-tabbar {
+	--tabbar-selected-color: #91c49d;
+
+	.uni-tabbar {
+		background-color: var(--card-background) !important;
+		box-shadow: 0 -6rpx 26rpx rgba(0, 0, 0, .12);
+	}
+	.uni-tabbar__label { color: var(--text-color-regular) !important; }
+}
+
+/* The last registered tab reuses the existing bookshelf page. */
+html:not(.loghome-offline-tabs) uni-tabbar .uni-tabbar__item:nth-child(6),
+html.loghome-offline-tabs uni-tabbar .uni-tabbar__item:nth-child(2),
+html.loghome-offline-tabs uni-tabbar .uni-tabbar__item:nth-child(3) {
+	display: none;
+}
+
+html.loghome-offline-tabs uni-tabbar .uni-tabbar__item:nth-child(6) {
+	order: -1;
+}
+
+/* Reconnecting keeps the bookshelf open under the Reading section. */
+html:not(.loghome-offline-tabs) body.pages-bookcase-shelf .uni-tabbar__item:nth-child(2) img {
+	content: url('../static/menu_bar/icon_library_selected.png');
+}
+
 /* The route classes are maintained by UniApp, including direct entry and back navigation. */
 body.pages-library .uni-tabbar__item:nth-child(2),
 body.pages-community-index .uni-tabbar__item:nth-child(3),
 body.pages-essays .uni-tabbar__item:nth-child(4),
-body.pages-me .uni-tabbar__item:nth-child(5) {
+body.pages-me .uni-tabbar__item:nth-child(5),
+html.loghome-offline-tabs body.pages-bookcase-shelf .uni-tabbar__item:nth-child(6),
+html:not(.loghome-offline-tabs) body.pages-bookcase-shelf .uni-tabbar__item:nth-child(2) {
 	.uni-tabbar__label {
-		color: #276442 !important;
+		color: var(--tabbar-selected-color) !important;
 		font-weight: 600;
 		&::after {
 			content: '';
@@ -22,16 +55,5 @@ body.pages-me .uni-tabbar__item:nth-child(5) {
 			background: currentColor;
 			transform: translateX(-50%);
 		}
-	}
-}
-/* 路由切换会重写 body.className 并丢掉 dark-mode 类，因此暗色选择器同时挂靠 html.dark-mode */
-html.dark-mode body,
-body.dark-mode {
-	uni-tabbar .uni-tabbar { box-shadow: 0 -6rpx 26rpx rgba(0, 0, 0, .12); }
-	&.pages-library .uni-tabbar__item:nth-child(2),
-	&.pages-community-index .uni-tabbar__item:nth-child(3),
-	&.pages-essays .uni-tabbar__item:nth-child(4),
-	&.pages-me .uni-tabbar__item:nth-child(5) {
-		.uni-tabbar__label { color: #91c49d !important; }
 	}
 }

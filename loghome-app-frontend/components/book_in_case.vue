@@ -1,8 +1,8 @@
 <template>
 	<div class="outer">
 		<div class="book" :class="certShell ? 'cert-shell cert-shell-' + certShell : ''">
-			<cert-emblem v-if="certShell" class="cert-emblem-slot" :variant="certShell" />
-			<log-image :src="picUrl  + '?thumbnail=1' " alt="" :style="{display: picUrl=='' ? 'none' : 'block'}"
+			<cert-emblem v-if="certShell" :variant="certShell" />
+			<log-image class="book-cover-image" :src="picUrl  + '?thumbnail=1' " alt="" :style="{display: picUrl=='' ? 'none' : 'block'}"
 			onerror="onerror=null;src='https://s2.loli.net/2021/12/06/iTkPD6cudGrsEKR.png'"/>
 			<text v-if="manga" class="manga-badge">{{ $t('library.bookInCase.badgeManga') }}</text>
 			<text v-if="world" class="world-badge">{{ $t('library.bookInCase.badgeWorld') }}</text>
@@ -75,7 +75,7 @@
 			margin-bottom:20rpx;
 			border-radius: 7rpx;
 			position: relative;
-			img{
+			.book-cover-image{
 				height:100%;
 				width:100%;
 				border-radius: 7rpx;
@@ -152,14 +152,13 @@
 			border-radius: 7rpx;
 		}
 		div.book.cert-shell{
+			box-sizing: border-box;
 			border: 4rpx solid var(--shell-edge);
 			animation: cert-shell-pulse 2.8s ease-in-out infinite;
-		}
-		.cert-emblem-slot{
-			position: absolute;
-			top: -18rpx;
-			left: -18rpx;
-			z-index: 3;
+
+			.book-cover-image{
+				border-radius: 3rpx;
+			}
 		}
 		@keyframes cert-shell-pulse {
 			0%, 100% {

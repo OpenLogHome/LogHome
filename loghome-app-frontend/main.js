@@ -7,7 +7,9 @@ import 'element-theme/dark-theme.css'; // 导入Element UI深色模式样式
 import SlideVerify from 'vue-monoplasty-slide-verify';
 import LogImage from "./components/LogImage";
 import UserAvatar from "./components/UserAvatar";
+// #ifndef H5
 import darkNavigationMixin from './mixins/dark-navigation.vue';
+// #endif
 import localizedNavigationMixin from './mixins/localized-navigation.js';
 import { installNativeRouter } from './common/native-router';
 import { installAiNavigationGuard, syncAiPreference, AI_DISABLED_STORAGE_KEY } from './common/ai-preference.js';
@@ -16,6 +18,7 @@ import { relativeTime } from './common/datetime.js';
 import i18n from './i18n';
 import { resolveEffectiveLanguage } from './i18n/resolve.js';
 import { installI18nLayoutAudit } from './common/i18n-layout-audit.js';
+import { connection, installConnectivity } from './lib/connectivity.js';
 
 // 导入自定义指令
 import './plugins/directives'
@@ -61,6 +64,8 @@ const nativeBackendEndpoint = typeof window !== 'undefined' && window.jsBridge &
 //    VUE_APP_API_BASE_URL / VUE_APP_READER_AI_BASE_URL / VUE_APP_COLLABORATION_WS_URL
 const isDevBuild = process.env.NODE_ENV === 'development';
 Vue.prototype.$baseUrl = nativeBackendEndpoint || process.env.VUE_APP_API_BASE_URL || (isDevBuild ? BASE_URL_DEV : BASE_URL_PRODUCTION);
+installConnectivity(Vue.prototype.$baseUrl);
+Vue.prototype.$offlineState = connection;
 Vue.prototype.$readerAiBaseUrl = process.env.VUE_APP_READER_AI_BASE_URL || (isDevBuild ? READER_AI_BASE_URL_DEV : READER_AI_BASE_URL_PRODUCTION);
 Vue.prototype.$collaborationWsUrl = process.env.VUE_APP_COLLABORATION_WS_URL || (isDevBuild ? COLLABORATION_WS_URL_DEV : COLLABORATION_WS_URL_PRODUCTION);
 // Vue.prototype.$storeBaseUrl = STORE_BASE_URL_PRODUCTION;
@@ -351,7 +356,9 @@ let clipBoardContent = "";
 // 	}
 // },3000)
 
+// #ifndef H5
 Vue.mixin(darkNavigationMixin);
+// #endif
 Vue.mixin(localizedNavigationMixin);
 Vue.mixin(aiAssistanceMixin);
 

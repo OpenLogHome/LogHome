@@ -31,6 +31,12 @@
 			}
 		},
 		{
+			"path": "pages/bookcase/shelf",
+			"style": {
+				"navigationStyle": "custom"
+			}
+		},
+		{
 			"path": "pages/library",
 			"style": {
 				"navigationStyle": "custom",
@@ -189,6 +195,7 @@
 		{
 			"path": "pages/readers/allArticles",
 			"style": {
+				"navigationStyle": "custom",
 				"navigationBarTitleText": "所有章节"
 			}
 		},
@@ -1050,6 +1057,12 @@
 				"iconPath": "./static/menu_bar/icon_my_unselected.png",
 				"selectedIconPath": "./static/menu_bar/icon_my_selected.png",
 				"text": "我的"
+			},
+			{
+				"pagePath": "pages/bookcase/shelf",
+				"iconPath": "./static/menu_bar/icon_library_unselected.png",
+				"selectedIconPath": "./static/menu_bar/icon_library_selected.png",
+				"text": "书架"
 			}
 		],
 		"height": "110rpx",

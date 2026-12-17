@@ -281,8 +281,9 @@ router.get('/novel_commonts_all', async function (req, res) {
 		req.query.pageSize = req.query.pageSize ? req.query.pageSize : 3;
 
 		// 首先处理是否是章节评论
+		let centos;
 		if(req.query.paragraphId != undefined && req.query.articleId != undefined){
-			var centos = await query(`SELECT article_cento_id FROM article_cento c WHERE c.paragraph_id = ? AND c.article_id = ?`, [
+			centos = await query(`SELECT article_cento_id FROM article_cento c WHERE c.paragraph_id = ? AND c.article_id = ?`, [
 				req.query.paragraphId, req.query.articleId
 			])
 			centos = centos.map((item) => item.article_cento_id);
@@ -299,17 +300,19 @@ router.get('/novel_commonts_all', async function (req, res) {
 							AND u.user_id = n.user_id
 							AND l.novel_id = n.novel_id
 							AND n.deleted = 0 `
-							 + ((req.query.articleId != undefined) ? ` AND n.article_id = ${req.query.articleId}` : ``)
-							 + ((req.query.paragraphId != undefined) ? ` AND n.cento_id in (?)` : ``) + 
+							 + ((req.query.articleId != undefined) ? ` AND n.article_id = ?` : ``)
+							 + ((centos != undefined) ? ` AND n.cento_id in (?)` : ``) + 
                             ` AND n.novel_id = ?
 							ORDER BY n.essay_comment_id
 							DESC
 							LIMIT ?,?`,
-			[...(centos != undefined ? [centos] : []),...[
+			[
+				...(req.query.articleId != undefined ? [req.query.articleId] : []),
+				...(centos != undefined ? [centos] : []),
 				req.query.id,
 				Number(req.query.page - 1) * Number(req.query.pageSize),
 				Number(req.query.pageSize),
-			]],
+			],
 		);
 		results = JSON.parse(JSON.stringify(results));
 		for (let item of results) {
@@ -392,9 +395,9 @@ router.get('/novel_commonts_amount', async function (req, res) {
 		}
 		// 如果提供了文章ID和段落ID参数，则查询该段落的评论数量
 		else if (req.query.articleId && req.query.paragraphId) {
-			// 首先获取段落的cento_id
+			// 首先获取段落的cento_id（不区分个人划线是否已取消或仅作评论锚点）
 			let centos = await query(
-				`SELECT article_cento_id FROM article_cento c WHERE c.paragraph_id = ? AND c.article_id = ? AND c.is_delete = 0`, 
+				`SELECT article_cento_id FROM article_cento c WHERE c.paragraph_id = ? AND c.article_id = ?`, 
 				[req.query.paragraphId, req.query.articleId]
 			);
 			
@@ -473,7 +476,7 @@ router.get('/novel_commonts_all_fast', async function (req, res) {
 		let centos;
 		if (req.query.paragraphId != undefined && req.query.articleId != undefined) {
 			centos = await query(
-				'SELECT article_cento_id FROM article_cento c WHERE c.paragraph_id = ? AND c.article_id = ? AND c.is_delete = 0',
+				'SELECT article_cento_id FROM article_cento c WHERE c.paragraph_id = ? AND c.article_id = ?',
 				[req.query.paragraphId, req.query.articleId],
 			);
 			centos = centos.map((item) => item.article_cento_id);
@@ -494,7 +497,7 @@ router.get('/novel_commonts_all_fast', async function (req, res) {
 			conditions.push('n.article_id = ?');
 			params.push(req.query.articleId);
 		}
-		if (req.query.paragraphId != undefined) {
+		if (centos != undefined) {
 			conditions.push('n.cento_id IN (?)');
 			params.push(centos);
 		}
@@ -527,7 +530,7 @@ router.get('/novel_commonts_all_fast', async function (req, res) {
 				FROM novel_comments_praise
 				GROUP BY novel_comment_id
 			) p ON p.novel_comment_id = n.essay_comment_id
-			LEFT JOIN article_cento c ON c.article_cento_id = n.cento_id AND c.is_delete = 0
+			LEFT JOIN article_cento c ON c.article_cento_id = n.cento_id
 			WHERE ${conditions.join(' AND ')}
 			ORDER BY n.essay_comment_id DESC
 			LIMIT ?,?`,

@@ -5,7 +5,7 @@
  * 专区：all 全部混排 / novel 小说 / manga 漫画 / world 世界（同存 novels 表）
  *
  * 统一过滤：deleted = 0 AND is_personal = 0 AND is_banned = 0
- * 更新榜：近 7 天有更新，按最新更新时间倒序（novels.update_time 仅在话数发布时刷新，草稿不影响）
+ * 更新榜：作品更新时间在近 90 天内，按最新更新时间倒序
  * 原木力榜：novels.ranking 降序
  * 完结榜：is_complete = 1，按完结（最后更新）时间倒序
  * 新作榜：上线 90 天内，按原木力降序
@@ -15,7 +15,7 @@ const { query, withTransaction } = require('../sql.js');
 const BOARDS = ['update', 'logpower', 'complete', 'new'];
 const ZONES = { all: null, novel: 'novel', manga: 'manga', world: 'world' };
 const RANK_LIMIT = 50;
-const UPDATE_WINDOW_DAYS = 7;
+const UPDATE_WINDOW_DAYS = 90;
 const NEW_WINDOW_DAYS = 90;
 
 const PUBLIC_FILTER = 'n.deleted = 0 AND n.is_personal = 0 AND n.is_banned = 0';

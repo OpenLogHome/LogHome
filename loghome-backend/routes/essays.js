@@ -58,6 +58,10 @@ const {
 	ensureArticleParagraphIds: ensureArticleParagraphIdsForStorage,
 } = require('../bin/articleParagraphIds.js');
 const {
+	reanchorArticleParagraphIds,
+	reconcileArticleCentos,
+} = require('../bin/paragraphAnchorMatcher.js');
+const {
 	REALTIME_CRDT_MODE,
 	getArticleCollaborationState,
 	getRealtimeProjection,
@@ -1772,6 +1776,7 @@ router.post('/claim_article_edit_lock', auth, async (req, res) => {
 			userId: user.user_id,
 			sessionId,
 			ttlSeconds: DEFAULT_LOCK_TTL_SECONDS,
+			preserveOtherSession: req.body.if_available === true,
 		});
 
 		if (!result.ok) {
@@ -2503,7 +2508,23 @@ router.post('/upload_article_writer', auth, async (req, res) => {
 		if (req.body.base_writer) {
 			const expected = req.body.base_writer;
 			const latest = await getLatestWriterSnapshotMeta(articleId);
-			if (!latest || latest.content_hash !== expected.content_hash || latest.title !== expected.title) {
+			let matches = latest && latest.content_hash === expected.content_hash && latest.title === expected.title;
+			if (!matches && latest && sessionId &&
+				latest.editor_user_id === Number(user.user_id) &&
+				latest.edit_session_id === sessionId &&
+				Array.isArray(expected.unacknowledged)) {
+				matches = expected.unacknowledged.some(
+					(item) => item &&
+						String(item.create_time || '') !== '' &&
+						String(item.create_time) === String(latest.create_time || '') &&
+						String(item.title || '') === latest.title,
+				);
+			}
+			if (expected.missing === true && !latest) {
+				const [published] = await query('SELECT content_hash, title FROM articles WHERE article_id = ? AND deleted = 0', [articleId]);
+				matches = published && (published.content_hash ?? null) === expected.content_hash && published.title === expected.title;
+			}
+			if (!matches) {
 				return res.status(409).json({
 					msg: '云端内容已变化，请比较本机与云端版本后继续',
 					code: 'writer_revision_conflict',
@@ -2663,9 +2684,34 @@ router.post('/upload_article_writer', auth, async (req, res) => {
 	}
 });
 
+let draftCreateSchema;
+function ensureOfflineDraftCreateSchema() {
+	if (!draftCreateSchema) {
+		draftCreateSchema = query(`
+			CREATE TABLE IF NOT EXISTS offline_draft_creations (
+				user_id BIGINT NOT NULL,
+				create_key CHAR(32) NOT NULL,
+				novel_id BIGINT NOT NULL,
+				article_id BIGINT NOT NULL,
+				PRIMARY KEY (user_id, create_key)
+			) ENGINE=InnoDB
+		`).catch(error => {
+			draftCreateSchema = null;
+			throw error;
+		});
+	}
+	return draftCreateSchema;
+}
+
 router.post('/add_article', auth, async (req, res) => {
 	const user = getCurrentUser(req);
 	const novelId = Number(req.body.id || 0);
+	const createKey = req.body.offline_create_key;
+	const volumeId = Number(req.body.offline_volume_id || 0);
+	if (createKey != null && (typeof createKey !== 'string' || !/^[a-f0-9]{32}$/.test(createKey) ||
+		Number(req.body.is_draft) !== 1 || req.body.article_type !== 'richtext')) {
+		return res.status(400).json({ msg: 'invalid offline draft creation' });
+	}
 	try {
 		await ensureRankBadgeSchema();
 		const access = await getNovelAccess(user.user_id, novelId);
@@ -2704,15 +2750,42 @@ router.post('/add_article', auth, async (req, res) => {
 			if (!Number.isFinite(insertChapter) || insertChapter < 1) {
 				insertChapter = 1;
 			}
-			const chapterRows = await query(
-				'SELECT COALESCE(MAX(article_chapter), 0) AS max_chapter FROM articles WHERE novel_id = ? AND deleted = 0',
-				[novelId],
-			);
-			const maxChapter = Number(chapterRows[0].max_chapter || 0);
-			if (insertChapter > maxChapter + 1) {
-				insertChapter = maxChapter + 1;
-			}
+			if (createKey) await ensureOfflineDraftCreateSchema();
 			const results = await withTransaction(async trx => {
+				// Lock the work before reading the chapter order or an existing creation.
+				await trx('SELECT novel_id FROM novels WHERE novel_id = ? FOR UPDATE', [novelId]);
+				if (createKey) {
+					const rows = await trx(
+						'SELECT c.novel_id, c.article_id, a.deleted FROM offline_draft_creations c LEFT JOIN articles a ON a.article_id = c.article_id WHERE c.user_id = ? AND c.create_key = ? FOR UPDATE',
+						[user.user_id, createKey],
+					);
+					if (rows.length) {
+						const old = rows[0];
+						if (Number(old.novel_id) !== novelId || Number(old.deleted) !== 0 || old.deleted == null) {
+							return { offlineConflict: true };
+						}
+						return { insertId: old.article_id, replayed: true };
+					}
+				}
+				const chapterRows = await trx(
+					'SELECT COALESCE(MAX(article_chapter), 0) AS max_chapter FROM articles WHERE novel_id = ? AND deleted = 0',
+					[novelId],
+				);
+				const lastChapter = Number(chapterRows[0].max_chapter || 0) + 1;
+				insertChapter = createKey ? lastChapter : Math.min(insertChapter, lastChapter);
+				if (createKey && Number.isSafeInteger(volumeId) && volumeId > 0) {
+					const [volume] = await trx(
+						"SELECT article_chapter FROM articles WHERE article_id = ? AND novel_id = ? AND deleted = 0 AND article_type = 'spliter'",
+						[volumeId, novelId],
+					);
+					if (volume) {
+						const [nextVolume] = await trx(
+							"SELECT MIN(article_chapter) AS position FROM articles WHERE novel_id = ? AND deleted = 0 AND article_type = 'spliter' AND article_chapter > ?",
+							[novelId, volume.article_chapter],
+						);
+						insertChapter = Number(nextVolume.position) || lastChapter;
+					}
+				}
 				await trx(
 					'UPDATE articles SET article_chapter = article_chapter + 1 WHERE novel_id = ? AND deleted = 0 AND article_chapter >= ?',
 					[novelId, insertChapter],
@@ -2730,9 +2803,16 @@ router.post('/add_article', auth, async (req, res) => {
 						req.body.is_draft ? 1 : 0
 					],
 				);
+				if (createKey) {
+					await trx(
+						'INSERT INTO offline_draft_creations (user_id, create_key, novel_id, article_id) VALUES (?, ?, ?, ?)',
+						[user.user_id, createKey, novelId, results.insertId]
+					);
+				}
 				await recordFirstPublication(results.insertId, trx);
 				return results;
 			}, 'publish-article');
+			if (results.offlineConflict) return res.status(409).json({ msg: 'offline draft destination changed' });
 			res.end(JSON.stringify(results));
 		} else {
 			res.status(403).json({ msg: 'access denied' });
@@ -2841,6 +2921,31 @@ router.post('/modify_article', auth, async (req, res) => {
 			}
 		}
 
+		let existingCentos = [];
+		const shouldReconcileParagraphAnchors =
+			!isMangaArticle &&
+			access.article_type !== 'spliter' &&
+			access.article_type !== 'worldVocabulary';
+		if (shouldReconcileParagraphAnchors) {
+			const [previousRows, centoRows] = await Promise.all([
+				isRealtimeCollaboration
+					? Promise.resolve([])
+					: query('SELECT content, article_type FROM articles WHERE article_id = ? AND deleted = 0', [req.body.article_id]),
+				query('SELECT article_cento_id, paragraph_id, paragraph, is_delete FROM article_cento WHERE article_id = ?', [req.body.article_id]),
+			]);
+			existingCentos = Array.isArray(centoRows) ? centoRows : [];
+			if (!isRealtimeCollaboration && typeof reanchorArticleParagraphIds === 'function') {
+				const previousArticle = Array.isArray(previousRows) && previousRows[0] ? previousRows[0] : null;
+				const reanchored = reanchorArticleParagraphIds(req.body.content, {
+					previousContent: previousArticle ? previousArticle.content : null,
+					articleType: (previousArticle && previousArticle.article_type) || access.article_type,
+					activeCentos: existingCentos,
+				});
+				req.body.content = reanchored.content;
+				contentHash = calculateContentHash(req.body.content);
+			}
+		}
+
 		// 如果是定时发布
 		if (scheduleTime) {
 			if (!canPublish(access)) {
@@ -2908,7 +3013,27 @@ router.post('/modify_article', auth, async (req, res) => {
 					],
 				);
 			}
-			if (results.affectedRows !== 0) await recordFirstPublication(req.body.article_id, trx);
+			if (results.affectedRows !== 0) {
+				await recordFirstPublication(req.body.article_id, trx);
+				if (
+					shouldReconcileParagraphAnchors &&
+					Number(req.body.is_draft) === 0 &&
+					existingCentos.length > 0 &&
+					typeof reconcileArticleCentos === 'function'
+				) {
+					const reconciliation = reconcileArticleCentos(
+						existingCentos,
+						req.body.content,
+						nextArticleType || access.article_type,
+					);
+					for (const item of reconciliation.updates) {
+						await trx(
+							'UPDATE article_cento SET paragraph_id = ? WHERE article_cento_id = ?',
+							[item.newParagraphId, item.articleCentoId],
+						);
+					}
+				}
+			}
 			return results;
 		}, 'publish-article');
 		if (isMangaArticle && results.affectedRows === 0) {

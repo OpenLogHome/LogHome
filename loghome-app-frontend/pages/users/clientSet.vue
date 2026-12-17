@@ -45,6 +45,7 @@
 	</view>
 </template>
 <script>
+	import { forgetLocalAccount } from "../../lib/offlineSession.js";
 	import { FOLLOW_SYSTEM, getSavedLanguage } from '@/i18n/resolve.js';
 	import { applyLanguagePreference } from '@/common/lang.js';
 	export default {
@@ -107,6 +108,7 @@
 				    success: function (res) {
 				        if (res.confirm) {
 				            window.localStorage.removeItem('token');
+							forgetLocalAccount();
 							window.localStorage.setItem('messages',[]);
 				            uni.switchTab({
 				            	url: '../library'

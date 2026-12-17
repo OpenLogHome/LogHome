@@ -5,13 +5,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { calculateContentHash } = require('../bin/articleParagraphIds');
 
-async function upload({ base, lock = true, allowed = true, fast = true } = {}) {
+async function upload({ base, lock = true, allowed = true, fast = true, latestOverrides = {} } = {}) {
 	const source = fs.readFileSync(path.join(__dirname, '../routes/essays.js'), 'utf8');
 	const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 	const calls = [];
 	let handler;
 	const latest = { id: 42, article_id: 10, content_hash: 'old-hash', title: '原题',
-		editor_user_id: 99, edit_session_id: 'current-session' };
+		create_time: '20261018145900',
+		editor_user_id: 99, edit_session_id: 'current-session', ...latestOverrides };
 	vm.runInNewContext([
 		section('const WRITER_LEGACY_TIME_SQL_FORMAT', 'function shouldMirrorWriterDraftForArticleType'),
 		section('function serializeWriterSnapshotMeta', 'async function validateActiveEditSession'),
@@ -87,4 +88,27 @@ test('older clients retain the original upload path without conditional metadata
 	assert.equal(res.code, 200);
 	assert.match(calls[0].sql, /SELECT \*/);
 	assert.match(calls[1].sql, /^UPDATE articles_writer/);
+});
+
+test('same-session unacknowledged retry succeeds without false conflict, while another session still conflicts', async () => {
+	const ok = await upload({
+		base: {
+			content_hash: 'older-acked-hash',
+			title: '更早标题',
+			unacknowledged: [{ create_time: '20261018145900', title: '原题' }],
+		},
+	});
+	assert.equal(ok.res.code, 200);
+	assert.equal(ok.res.body.writer_snapshot.title, '新标题');
+
+	const otherSession = await upload({
+		latestOverrides: { edit_session_id: 'other-tab-session' },
+		base: {
+			content_hash: 'older-acked-hash',
+			title: '更早标题',
+			unacknowledged: [{ create_time: '20261018145900', title: '原题' }],
+		},
+	});
+	assert.equal(otherSession.res.code, 409);
+	assert.equal(otherSession.res.body.code, 'writer_revision_conflict');
 });

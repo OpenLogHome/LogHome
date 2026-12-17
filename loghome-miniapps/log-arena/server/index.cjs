@@ -75,5 +75,5 @@ function createArenaServer(options={}) {
   } catch(e) {if(e.diagnostic)console.error('[log-arena auth]',JSON.stringify(e.diagnostic));else if(!e.status)console.error('[log-arena server]',JSON.stringify({code:e.code||e.name}));if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Server error'});else res.end();}
  });server.store=store;return server;
 }
-if(require.main===module){const port=Number(process.env.PORT||8789);createArenaServer().listen(port,process.env.HOST||'127.0.0.1',()=>console.log(`Log Arena listening on ${port}`));}
+if(require.main===module){const port=Number(process.env.PORT||8791);createArenaServer().listen(port,process.env.HOST||'127.0.0.1',()=>console.log(`Log Arena listening on ${port}`));}
 module.exports={createArenaServer,authorizeWithLoghome};

@@ -64,6 +64,7 @@ export function createTreeExpReporter(vm, activityType, options = {}) {
                     seconds,
                 },
                 {
+                    loghomeIgnoreConnectivity: true,
                     headers: {
                         'Content-Type': 'application/json',
                         Authorization: 'Bearer ' + token,

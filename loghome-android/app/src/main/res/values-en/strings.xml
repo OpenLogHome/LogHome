@@ -13,5 +13,6 @@
     <string name="hot_update_prepare">Preparing update...</string>
     <string name="hot_update_failed">Quick update failed</string>
     <string name="load_failed">Failed to load</string>
+    <string name="page_load_timeout">The page took too long to load</string>
     <string name="grant_notification_permission">Allow notifications to show background playback controls.</string>
 </resources>

@@ -20,7 +20,7 @@ function loadRankBoards(queryStub) {
 test('榜单口径：四榜共用公开过滤且按专区与各自规则筛选', () => {
 	const rankBoards = loadRankBoards(async () => []);
 	const cases = {
-		update: /n\.update_time >= DATE_SUB\(CURRENT_TIMESTAMP\(\), INTERVAL 7 DAY\)[\s\S]*ORDER BY n\.update_time DESC/,
+		update: /n\.update_time >= DATE_SUB\(CURRENT_TIMESTAMP\(\), INTERVAL 90 DAY\)[\s\S]*ORDER BY n\.update_time DESC/,
 		logpower: /ORDER BY n\.ranking DESC/,
 		complete: /AND n\.is_complete = 1[\s\S]*ORDER BY n\.update_time DESC/,
 		new: /n\.create_time >= DATE_SUB\(CURRENT_TIMESTAMP\(\), INTERVAL 90 DAY\)[\s\S]*ORDER BY n\.ranking DESC/,

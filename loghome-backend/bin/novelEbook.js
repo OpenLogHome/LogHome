@@ -6,6 +6,9 @@ const PDFDocument = require('pdfkit');
 
 const FONT_PATH = path.join(__dirname, '../assets/fonts/SourceHanSansSC-Regular.ttf');
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGE_REDIRECTS = 3;
+const IMAGE_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const IMAGE_HOSTS = new Set(['img.codesocean.top', 'storage.codesocean.top', 'oceanstorage-upyun.codesocean.top']);
 
 function plainText(value) {
 	if (value == null) return '';
@@ -45,22 +48,37 @@ function normalizeBlocks(content, depth = 0) {
 	return [{ type: 'text', text: plainText(content) }];
 }
 
-function trustedImageUrl(value) {
+function getTrustedImageUrl(value, base) {
 	try {
-		const url = new URL(value);
-		return ['http:', 'https:'].includes(url.protocol) &&
-			url.hostname === 'img.codesocean.top' && !url.port && !url.username && !url.password;
+		const url = new URL(value, base);
+		if (!['http:', 'https:'].includes(url.protocol) || !IMAGE_HOSTS.has(url.hostname) ||
+			url.port || url.username || url.password) return null;
+		if (url.hostname === 'storage.codesocean.top' && !/^\/(?:api\/resource\/get|image)\/\d+\/?$/.test(url.pathname)) {
+			return null;
+		}
+		url.protocol = 'https:';
+		url.hash = '';
+		return url.href;
 	} catch (_) {
-		return false;
+		return null;
 	}
 }
 
 async function downloadImage(url) {
-	const response = await axios.get(url, {
-		responseType: 'arraybuffer', timeout: 5000, maxRedirects: 0,
-		maxContentLength: MAX_IMAGE_BYTES, maxBodyLength: MAX_IMAGE_BYTES,
-	});
-	return Buffer.from(response.data);
+	const signal = AbortSignal.timeout(10000);
+	for (let redirects = 0; redirects <= MAX_IMAGE_REDIRECTS; redirects += 1) {
+		const response = await axios.get(url, {
+			responseType: 'arraybuffer', signal, timeout: 5000, maxRedirects: 0,
+			maxContentLength: MAX_IMAGE_BYTES, maxBodyLength: MAX_IMAGE_BYTES,
+			validateStatus: status => (status >= 200 && status < 300) || IMAGE_REDIRECT_STATUSES.has(status),
+		});
+		if (!IMAGE_REDIRECT_STATUSES.has(response.status)) return Buffer.from(response.data);
+		const location = response.headers.location;
+		const nextUrl = location && getTrustedImageUrl(location, url);
+		if (!nextUrl || nextUrl === url) throw new Error('Invalid image redirect');
+		url = nextUrl;
+	}
+	throw new Error('Too many image redirects');
 }
 
 async function prepareChapters(articles, loadImage) {
@@ -70,11 +88,13 @@ async function prepareChapters(articles, loadImage) {
 		await new Promise(resolve => setImmediate(resolve));
 		const blocks = normalizeBlocks(article.content);
 		for (const block of blocks) {
-			if (block.type !== 'image' || !trustedImageUrl(block.url)) continue;
-			if (!images.has(block.url)) {
+			if (block.type !== 'image') continue;
+			const url = getTrustedImageUrl(block.url);
+			if (!url) continue;
+			if (!images.has(url)) {
 				let image = null;
 				try {
-					const input = await loadImage(block.url);
+					const input = await loadImage(url);
 					if (!Buffer.isBuffer(input) || input.length > MAX_IMAGE_BYTES) throw new Error('Image too large');
 					const result = await sharp(input, { limitInputPixels: 40000000, animated: false })
 						.rotate().resize({ width: 1600, height: 2400, fit: 'inside', withoutEnlargement: true })
@@ -84,9 +104,9 @@ async function prepareChapters(articles, loadImage) {
 				} catch (_) {
 					// A failed or unsupported image must not prevent exporting the manuscript.
 				}
-				images.set(block.url, image);
+				images.set(url, image);
 			}
-			block.image = images.get(block.url);
+			block.image = images.get(url);
 		}
 		chapters.push({ title: plainText(article.title) || `第 ${index + 1} 章`, blocks });
 	}

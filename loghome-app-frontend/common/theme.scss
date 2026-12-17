@@ -58,3 +58,25 @@ page {
   color: var(--text-color-primary);
   caret-color: var(--text-color-primary);
 }
+
+html:not(.dark-mode) uni-page[data-page="pages/apps/about"] > uni-page-head > .uni-page-head {
+  background-color: #fcf4e1 !important;
+}
+
+html:not(.dark-mode) uni-page[data-page="pages/writers/allArticles"] > uni-page-head .uni-page-head__title {
+  color: #000;
+}
+
+html.dark-mode uni-page[data-page="pages/apps/about"] {
+  --navigation-bar-background: #171e19;
+}
+
+/* The rich reader and world editor set their own navigation bar colors. */
+html.dark-mode uni-page:not([data-page="pages/readers/article_rich"]):not([data-page="pages/writers/worldVocabularyEditor"]) {
+  > uni-page-head[uni-page-head-type="default"] > .uni-page-head {
+    background-color: var(--navigation-bar-background, var(--card-background)) !important;
+    color: var(--text-color-primary) !important;
+
+    .uni-btn-icon { color: inherit !important; }
+  }
+}

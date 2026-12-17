@@ -23,7 +23,10 @@
 					<img :src="'./static/apprecommend/android.png'" alt="" />
 				</div>
 			</div>
-			<HorizontalTags ref="HorizontalTagsRef"></HorizontalTags>
+			<view v-if="connectionStatus !== 'online'" class="library-offline" role="status">
+				<text>{{ $t(connectionStatus === 'offline' ? 'offline.status' : 'offline.unreachable') }}</text>
+			</view>
+			<HorizontalTags v-if="connectionStatus === 'online'" ref="HorizontalTagsRef"></HorizontalTags>
 			<bookshelfHorizontal ref="bookshelfHorizontalRef"></bookshelfHorizontal>
 			<template v-for="item in collections">
 			<home-rank-board v-if="item.collection_title === '最近更新'" :key="item.collection_id" ref="homeRankBoardRef" v-show="keyword.length == 0" />
@@ -224,6 +227,8 @@
 <script>
 import LogPowerWordmark from '@/components/LogPowerWordmark.vue'
 import axios from 'axios'
+import { connection, isOffline } from '../lib/connectivity.js'
+import { getOfflineReaderUrl } from '../lib/offlineReader.js'
 import bookInCase from '../components/book_in_case.vue'
 import popup from "@/components/ge-popup.vue"
 import bookshelfHorizontal from "@/components/bookshelf-horizontal.vue"
@@ -277,14 +282,27 @@ export default {
 			}
 		}
 	},
+	computed: {
+		connectionStatus() { return connection.status; }
+	},
 	onLoad() {
 		this.restoreFirstScreenCache();
 	},
 	onShow() {
 		this.reloadComponents();
-		this.refreshFirstScreenRecommends({ silent: true });
-		this.checkSystem();
+		if (connection.status !== 'offline') {
+			this.refreshFirstScreenRecommends({ silent: true });
+			this.checkSystem();
+		}
 		this.syncLibraryScrollAfterShow();
+	},
+	watch: {
+		connectionStatus(status, previous) {
+			if (status === 'online' && previous !== 'online') {
+				this.reloadComponents();
+				this.refreshFirstScreenRecommends({ silent: true });
+			}
+		}
 	},
 	onHide() {
 		this.teardownLibraryScrollTracking();
@@ -470,7 +488,7 @@ export default {
 			this._recommendRequestId = requestId;
 			this.denseCardLoading = true;
 			try {
-				const res = await axios.get(this.$baseUrl + '/library/recommand/get_library_collections', {});
+				const res = await axios.get(this.$baseUrl + '/library/recommand/get_library_collections', { timeout: 6500 });
 				// All blocks, including Banner and the rank board, follow the enabled collection order.
 				const collections = (Array.isArray(res.data) ? res.data : [])
 					.filter((item) => Number(item.isValid) === 1)
@@ -517,6 +535,7 @@ export default {
 		},
 		reloadComponents() {
 			if (this.$refs.bookshelfHorizontalRef) this.$refs.bookshelfHorizontalRef.loadBooks();
+			if (isOffline()) return;
 			if (this.$refs.HorizontalTagsRef) this.$refs.HorizontalTagsRef.loadTags();
 			const rankBoards = this.$refs.homeRankBoardRef;
 			(Array.isArray(rankBoards) ? rankBoards : rankBoards ? [rankBoards] : []).forEach(board => board.reload());
@@ -589,9 +608,13 @@ export default {
 		},
 
 		//响应进入书籍详情页面事件
-		readBook(novel,novel_id, event) {
-
+		async readBook(novel,novel_id, event) {
 			if (novel_id > 0) {
+				if (isOffline()) {
+					const url = await getOfflineReaderUrl(novel_id).catch(() => '');
+					uni.navigateTo({ url: url || '/pages/readers/allArticles?id=' + Number(novel_id) });
+					return;
+				}
 				// 漫画直接进漫画详情，避免先经小说详情页再重定向
 				const url = novel && novel.novel_type === 'manga'
 					? '/pages/readers/mangaInfo?id=' + novel_id
@@ -709,6 +732,14 @@ export default {
 </script>
 
 <style scoped lang="scss">
+.library-offline {
+	margin: 18rpx 28rpx;
+	padding: 26rpx;
+	border-radius: 16rpx;
+	background: rgba(97, 163, 114, .14);
+}
+
+
 .content {
 	display: flex;
 	flex-direction: column;

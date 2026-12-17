@@ -3,14 +3,10 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?android:attr/colorBackground">
+    android:background="@color/splash_background">
 
-    <ImageView
-        android:id="@+id/splashImage"
+    <top.codesocean.loghome.android.ui.SplashArtworkView
+        android:id="@+id/splashArtwork"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center"
-        android:adjustViewBounds="true"
-        android:contentDescription="@null"
-        android:scaleType="fitCenter" />
+        android:layout_height="match_parent" />
 </FrameLayout>

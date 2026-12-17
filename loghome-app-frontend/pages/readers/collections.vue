@@ -20,9 +20,11 @@
 					<navigator :url="'./bookInfo?id=' +  item.novel_id"
 							   open-type="navigate">    
 						<div class="books">
-							<cert-emblem v-if="certShellFor(item)" class="cover-emblem" :variant="certShellFor(item)" />
-							<log-image :src="item.picUrl" alt="" :class="certShellFor(item) ? 'cert-shell cert-shell-' + certShellFor(item) : ''"
-							:onerror="`onerror=null;src='`+ $backupResources.bookCover +`'`"/>
+							<div class="book-cover" :class="certShellFor(item) ? 'cert-shell cert-shell-' + certShellFor(item) : ''">
+								<cert-emblem v-if="certShellFor(item)" :variant="certShellFor(item)" />
+								<log-image class="book-cover-image" :src="item.picUrl" alt=""
+									:onerror="`onerror=null;src='`+ $backupResources.bookCover +`'`"/>
+							</div>
 							<div class="bookInfo">
 								<div class="title">{{item.name}}</div>
 								<view class="author">
@@ -225,18 +227,28 @@
 			background-color:rgb(255,255,255);
 			border-radius:10rpx;
 			
-			img {
+			.book-cover {
+				position: relative;
+				box-sizing: border-box;
 				height: 260rpx;
 				width: 200rpx;
 				border-radius: 10rpx 0 0 10rpx;
-				margin:0rpx;
 				flex-shrink: 0;
 
+				.book-cover-image {
+					display: block;
+					width: 100%;
+					height: 100%;
+					border-radius: inherit;
+				}
+
 				&.cert-shell {
-					box-sizing: border-box;
 					border: 4rpx solid var(--shell-edge);
-					border-radius: 10rpx 0 0 10rpx;
 					animation: cert-shell-pulse 2.8s ease-in-out infinite;
+
+					.book-cover-image {
+						border-radius: 6rpx 0 0 6rpx;
+					}
 				}
 			}
 			.cert-shell-gold {
@@ -266,12 +278,6 @@
 			.cert-shell-ender {
 				--shell-edge: #8a5cf6;
 				--shell-glow: rgba(160, 104, 255, 0.55);
-			}
-			.cover-emblem {
-				position: absolute;
-				top: 12rpx;
-				left: 12rpx;
-				z-index: 3;
 			}
 			.bookInfo {
 				margin-left:30rpx;

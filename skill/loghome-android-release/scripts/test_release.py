@@ -35,9 +35,17 @@ class ReleaseTests(unittest.TestCase):
         self.write(self.apk_dir / 'app-release.apk', b'original apk')
         self.env_path = self.front / '.env.production.local'
         self.write(self.env_path, b'\xef\xbb\xbfKEEP=unchanged\r\nVUE_APP_API_BASE_URL=http://localhost:9000\r\n')
+        self.manifest_path = self.front / 'manifest.json'
+        self.write(self.manifest_path, '''{
+            // Keep standalone Web statistics enabled.
+            "homepage": "https://example.test/site",
+            "uniStatistics": {"enable": true, "version": "2"},
+            "h5": {"router": {"mode": "hash"}, /* inline */ "uniStatistics": {"enable": true,},},
+        }''')
         self.node = shutil.which('node')
         self.assertIsNotNone(self.node, 'Node.js is required for compiled-expression behavior tests')
         self.tools = {'cli': Path('fixture-hbuilder'), 'java': self.root / 'jdk', 'node': self.node,
+                      'browser': Path('fixture-chromium'),
                       'aapt': Path('fixture-aapt'), 'signer': Path('fixture-signer')}
 
     @staticmethod
@@ -57,7 +65,16 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(self.build.exists(), 'Old frontend must not be reusable as a fresh build')
             self.assertNotIn('VUE_APP_API_BASE_URL', env)
             self.assertIn('VUE_APP_API_BASE_URL=' + self.args.backend_url, self.env_path.read_text())
+            manifest = json.loads(self.manifest_path.read_text())
+            self.assertFalse(manifest['h5']['uniStatistics']['enable'])
+            self.assertFalse(manifest['h5']['optimization']['treeShaking']['enable'])
+            self.assertTrue(manifest['uniStatistics']['enable'])
+            self.assertEqual(manifest['homepage'], 'https://example.test/site')
             self.compiled_frontend(self.args.backend_url)
+        elif command[0] == self.tools['node']:
+            self.assertEqual(Path(command[1]).name, 'verify_h5.cjs')
+            self.assertEqual(command[2:], [self.build, self.tools['browser']])
+            self.assertEqual(self.zip.read_bytes(), b'original zip')
         elif Path(command[0]).name.startswith('gradlew'):
             self.assertIn('-Pbackend_endpoint=' + self.args.backend_url, command)
             self.assertIn('-PloghomeWebviewEntryUrl=', command)
@@ -81,13 +98,17 @@ class ReleaseTests(unittest.TestCase):
             return release_tool.release(self.root, self.args)
 
     def test_complete_pipeline_overrides_debug_backend_and_restores_env(self):
-        original_env = self.env_path.read_bytes()
+        original_env, original_manifest = self.env_path.read_bytes(), self.manifest_path.read_bytes()
         output = self.pipeline()
         report = json.loads((output / 'release-manifest.json').read_text())
         self.assertEqual(report['versionCode'], 323)
         self.assertEqual(report['backendEndpoint'], release_tool.PRODUCTION)
+        self.assertTrue(report['h5SmokeVerified'])
         self.assertEqual(report['apkSha256'], release_tool.sha256(report['apk']))
         self.assertEqual(self.env_path.read_bytes(), original_env)
+        self.assertEqual(self.manifest_path.read_bytes(), original_manifest)
+        self.assertEqual((self.build / 'index.html').read_text(), 'original frontend')
+        self.assertIn('index.new.js', (output / 'android-web/index.html').read_text())
         self.assertIn('http://10.0.2.2:9000', (self.android / 'gradle.properties').read_text())
         self.assertTrue((output / 'previous-web.zip').exists())
         self.assertFalse((self.root / '_tmp/releases/.release.lock').exists())
@@ -108,11 +129,48 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(list((self.root / '_tmp/releases').glob('*/release-manifest.json')))
 
     def test_false_success_hbuilder_cannot_reuse_stale_frontend(self):
+        original_manifest = self.manifest_path.read_bytes()
         def no_output(command, cwd, env, log, timeout=1200):
             self.write(log, 'CLI returned without building')
         with self.assertRaisesRegex(RuntimeError, '未生成 index.html'):
             self.pipeline(no_output)
         self.assertEqual((self.build / 'index.html').read_text(), 'original frontend')
+        self.assertEqual(self.zip.read_bytes(), b'original zip')
+        self.assertEqual(self.manifest_path.read_bytes(), original_manifest)
+
+    def test_hbuilder_login_failure_stops_pipeline(self):
+        def login_required(command, cwd, env, log, timeout=1200):
+            self.assertEqual(command[0], self.tools['cli'])
+            self.write(log, '此功能需要先登录')
+        with self.assertRaisesRegex(RuntimeError, '请先在 HBuilderX 登录'):
+            self.pipeline(login_required)
+        self.assertEqual(self.zip.read_bytes(), b'original zip')
+        self.assertEqual((self.build / 'index.html').read_text(), 'original frontend')
+
+    def test_h5_smoke_failure_preserves_previous_bundle(self):
+        def fail_smoke(command, *args, **kwargs):
+            if command[0] == self.tools['node']:
+                raise RuntimeError('volume selector failed')
+            self.fake_command(command, *args, **kwargs)
+        with self.assertRaisesRegex(RuntimeError, 'volume selector failed'):
+            self.pipeline(fail_smoke)
+        self.assertEqual(self.zip.read_bytes(), b'original zip')
+        self.assertEqual((self.apk_dir / 'app-release.apk').read_bytes(), b'original apk')
+        self.assertFalse(list((self.root / '_tmp/releases').glob('*/release-manifest.json')))
+
+    def test_hbuilder_cli_rejects_shell_wrappers(self):
+        wrapper = self.root / 'cli'
+        self.write(wrapper, '#!/bin/sh\nexit 0\n')
+        with self.assertRaisesRegex(RuntimeError, '官方 cli'):
+            release_tool.official_hbuilder_cli(wrapper)
+
+    def test_android_web_build_rejects_compiled_statistics(self):
+        def statistics_enabled(command, *args, **kwargs):
+            self.fake_command(command, *args, **kwargs)
+            if command[0] == self.tools['cli']:
+                self.write(self.build / 'static/js/chunk-vendors.js', 'var key = "$$STAT__DBDATA:";')
+        with self.assertRaisesRegex(RuntimeError, '仍包含 uni 统计模块'):
+            self.pipeline(statistics_enabled)
         self.assertEqual(self.zip.read_bytes(), b'original zip')
 
     def test_unsafe_backend_rejected(self):

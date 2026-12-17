@@ -26,9 +26,10 @@
 		<view class="noEssay" v-if="books.length == 0">
 			<img src="../static/images/icon_my_uplotolib.png" alt="" />
 			<p>{{ $t('library.home.emptyTagline') }}</p>
-			<navigator url="./writers/newEssay">
+			<navigator v-if="!$offlineState || $offlineState.status === 'online'" url="./writers/newEssay">
 				<button class="uploadBtn">{{ $t('library.home.uploadWork') }}</button>
 			</navigator>
+			<p v-else>{{ $t('offline.noCachedWorks') }}</p>
 		</view>
 
 		<!-- 滚动视图模式 -->
@@ -199,6 +200,9 @@ import worldPage from '@/components/worldsPage.vue'
 import mangaPage from '@/components/mangaPage.vue'
 import BookDetailView from '@/components/book-detail-view.vue'
 import axios from 'axios'
+import { isOffline } from '../lib/connectivity.js'
+import { getOfflineWriterWorks } from '../lib/offlineWriter.js'
+import { localAccountId, onlineSession, readAccountSnapshot, writeAccountSnapshot } from '../lib/offlineSession.js'
 import darkModeMixin from '@/mixins/dark-mode.js'
 
 const WORLD_SELECT_ANIMATION_DURATION = 260;
@@ -263,22 +267,17 @@ export default {
 			})
 			return;
 		}
-		let tk = JSON.parse(window.localStorage.getItem('token'));
-		if (tk) tk = tk.tk;;
-		if (tk == null) {
-			this.$isFromLogin = true;
-			uni.navigateTo({
-				url: './users/login?msg=' + 'unAuthorized'
-			});
+		this.refreshPage();
+		if (!onlineSession().token) {
+			if (!isOffline() && !localAccountId()) {
+				this.$isFromLogin = true;
+				uni.navigateTo({ url: './users/login?msg=unAuthorized' });
+			}
 			return;
 		}
-		uni.showLoading({
-			title: this.$t('library.home.loading')
-		});
-		this.refreshPage();
+		if (isOffline()) return;
 		if (this.$refs.worldPage) this.$refs.worldPage.refreshPage();
 		if (this.$refs.mangaPage) this.$refs.mangaPage.refreshPage();
-		//console.log(this.$store.state.user_id);
 	},
 	computed: {
 		topNavStyle() {
@@ -535,50 +534,40 @@ export default {
 			}
 			this.switchTo(idx);
 		},
-		refreshPage() {
-			let _this = this;
-			let tk = JSON.parse(window.localStorage.getItem('token'));
-			if (tk) tk = tk.tk;;
-			axios.get(this.$baseUrl + '/essays/get_novels_of', {
-				headers: {
-					'Content-Type': 'application/json', //设置请求头请求格式为JSON
-					'Authorization': 'Bearer ' + tk //设置token 其中K名要和后端协调好
-				}
-			}).then((res) => {
-				// 缓存保持全量（其他页面依赖），小说工作区过滤掉漫画，漫画由「漫画」Tab 管理
-				let allWorks = res.data || [];
-				window.localStorage.setItem("LogHomeUserEaasy", JSON.stringify(allWorks));
-				this.books = allWorks.filter((n) => n.novel_type !== 'manga');
-				this.$forceUpdate();
+		async refreshPage() {
+			const accountId = localAccountId();
+			const { token } = onlineSession();
+			const applyWorks = works => {
+				this.books = works.filter(book => book.novel_type !== 'manga');
 				this.$nextTick(() => {
 					if (this.$refs.cardSwiper) this.$refs.cardSwiper.reload(this.books);
-				})
-				_this.swiperChange(this.curBook);
-			}).catch(function (error) {
-				console.log(error);
-				if (error.message == "Request failed with status code 401") {
-					window.localStorage.removeItem('token');
-					this.$isFromLogin = true;
-					uni.navigateTo({
-						url: './users/login?msg=' + 'unAuthorized'
-					});
-				} else {
-					//获取本地数据
-					let localData = window.localStorage.getItem("LogHomeUserEaasy");
-					if (localData) {
-						localData = JSON.parse(localData);
-						_this.books = localData.filter((n) => n.novel_type !== 'manga');
-						_this.$forceUpdate();
-					}
-				}
-			}).then(function () {
-				uni.hideLoading();
-			})
-
-			this.getMyWorlds();
-		},
-		openBanDetail(index) {
-			this.selectBook(index);
+				});
+			};
+			const cached = readAccountSnapshot('works', accountId, []);
+			applyWorks(cached);
+			const restoreCatalogWorks = async () => {
+				const fromCatalogs = await getOfflineWriterWorks(accountId).catch(() => []);
+				if (accountId !== localAccountId()) return;
+				const seen = new Set(cached.map(work => Number(work.novel_id)));
+				applyWorks([...cached, ...fromCatalogs.filter(work => !seen.has(Number(work.novel_id)))]);
+			};
+			if (!token || isOffline()) {
+				await restoreCatalogWorks();
+				return;
+			}
+			try {
+				const res = await axios.get(this.$baseUrl + '/essays/get_novels_of', {
+					headers: { Authorization: 'Bearer ' + token }, timeout: 6500
+				});
+				if (accountId !== localAccountId()) return;
+				const works = Array.isArray(res.data) ? res.data : [];
+				writeAccountSnapshot('works', works, accountId);
+				applyWorks(works);
+				this.swiperChange(this.curBook);
+				this.getMyWorlds();
+			} catch (_) {
+				await restoreCatalogWorks();
+			}
 		},
 		onResubmitNovel() {
 			const book = this.books[this.curBook];

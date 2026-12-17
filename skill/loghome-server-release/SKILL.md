@@ -5,7 +5,7 @@ description: 原木社区服务器发版：拉取最新 git 代码，依次检�
 
 # 原木社区服务器发版
 
-本机（Windows，E:\LogHome\LogHome）就是线上服务器：六个模块均由 pm2 常驻，仅监听回环地址，经 frpmgr `yeziyun` frp 隧道 + 边缘 Caddy 暴露公网。发版 = git pull → 按模块检测更新 → 构建/重启有更新的模块 → 验证。
+线上服务器是 `RicePasteM_Server`（Windows），仓库位于 `E:\LogHome\LogHome`。从其他机器用 `ssh RicePasteM_Server` 连接，`hostname` 应返回 `WIN-SMS6MHLM33G`。下文的命令与回环地址均在该服务器上执行或访问。六个模块均由 pm2 常驻，仅监听回环地址，经 frpmgr `yeziyun` frp 隧道 + 边缘 Caddy 暴露公网。发版 = git pull → 按模块检测更新 → 构建/重启有更新的模块 → 验证。
 
 ## 环境速查
 
@@ -27,7 +27,7 @@ description: 原木社区服务器发版：拉取最新 git 代码，依次检�
 
 ## 发版流程
 
-1. **预检**：`git status` 确认工作区。有未提交修改时照常继续，但绝不 stash/丢弃/覆盖；若 pull 因本地修改与来向改动重叠而拒绝，停下询问用户。记录 `OLD_HEAD=$(git rev-parse HEAD)`。
+1. **预检**：按上文核对 `hostname`，进入 `E:\LogHome\LogHome` 后用 `git status` 确认工作区。有未提交修改时照常继续，但绝不 stash/丢弃/覆盖；若 pull 因本地修改与来向改动重叠而拒绝，停下询问用户。记录 `OLD_HEAD=$(git rev-parse HEAD)`。
 2. **拉取**：`git pull --no-rebase origin main`（本仓库沿用 merge 风格；网络失败按上文走代理）。冲突时停止并报告，不要自行取舍。无任何新提交则直接报告"已是最新"。
 3. **检测更新**：对六个模块逐一执行 `git diff --name-only OLD_HEAD HEAD -- <模块目录>/`，输出为空即无更新、跳过该模块。
 4. **部署**：按下文各模块步骤处理有更新的模块，先后端（backend、ai-backend）后前端。每个模块部署完立即验证，失败则停止后续模块并报告。
@@ -99,7 +99,7 @@ N22="/c/Users/Administrator/AppData/Local/nvm/v22.12.0/node.exe"
 ```
 
 按 diff 路径 `loghome-miniapps/<子项目ID>/` 确定变更子项目，逐个 restart；start-all.js、ecosystem.config.cjs 等共享文件变更则 `pm2 restart loghome-miniapps`（全量重建重启）。
-已知存量问题（非发版引入，报告即可，勿顺手修改）：log-arena 构建失败，且与 log-book-cover 同声明端口 8789 互相冲突，两者长期 failed。
+log-book-cover 使用 8789，log-post-cover 使用 8790，log-arena 使用 8791。log-arena 的存量构建依赖问题单独处理。
 验证：`node -e "console.log(JSON.stringify(require('./.runtime/status.json').apps.map(a=>({id:a.id,state:a.state,health:a.health}))))"`，变更子服务应为 running/healthy。
 
 ### loghome-manage（Vue2 管理后台，构建后纯静态）

@@ -1,5 +1,15 @@
 <template>
 	<view class="content" v-dark>
+		<view class="catalog-header">
+			<view class="catalog-header-bar">
+				<button class="catalog-icon-button catalog-back" :aria-label="$t('common.back')" @click="goBack">
+					<manga-icon name="back" />
+				</button>
+				<text class="catalog-heading">{{ $t('titles.pages.readers.allArticles') }}</text>
+				<button v-if="hasDownloadableChapters" class="catalog-download-all" :disabled="!canDownloadAll"
+					@click="downloadChapters(articles)">{{ $t('offline.downloadAll') }}</button>
+			</view>
+		</view>
 		<div class="articles-skeleton" v-if="isLoading" :aria-label="$t('reader.articleList.loadingChapters')">
 			<div class="skeleton-volume-header">
 				<div class="skeleton-block skeleton-volume-title"></div>
@@ -8,22 +18,49 @@
 				<div class="skeleton-block skeleton-chapter-title" :class="`skeleton-width-${index % 3}`"></div>
 			</div>
 		</div>
-		<nothing :msg="$t('reader.articleList.noChapters')" v-else-if="articles.length == 0"></nothing>
+		<nothing :msg="$t(catalogLoadError ? 'offline.loadError' : offline ? 'offline.noLocalChapters' : 'reader.articleList.noChapters')"
+			v-else-if="articles.length === 0"></nothing>
 		<div class="articles" ref="articlesContainer" v-else>
+			<view v-if="downloadState" class="catalog-download-progress" role="status">
+				<text>{{ $t(downloadWaiting ? 'offline.downloadWaiting' : 'offline.downloadProgress', downloadState) }}</text>
+				<button size="mini" @tap="cancelDownloads">{{ $t('common.cancel') }}</button>
+			</view>
+			<view v-if="downloadMessage" class="catalog-download-feedback" role="status">{{ $t(downloadMessage) }}</view>
 			<div class="volume" v-for="(volume, vIndex) in volumeList" :key="vIndex">
-				<div class="volume-header" @click="toggleVolume(vIndex)" v-if="volumeList.length > 1 || !volume.isDefault">
-					<div class="volume-title">{{ volume.title }}</div>
-					<uni-icons :type="volume.isExpanded ? 'bottom' : 'right'" size="16" color="#666"></uni-icons>
+				<div class="volume-header" v-if="volumeList.length > 1 || !volume.isDefault">
+					<div class="volume-toggle" @click="toggleVolume(vIndex)">
+						<div class="volume-title">{{ volume.title }}</div>
+						<uni-icons :type="volume.isExpanded ? 'bottom' : 'right'" size="16" color="#666"></uni-icons>
+					</div>
+					<button v-if="canDownloadVolume(volume)" class="catalog-icon-button catalog-download-action"
+						:disabled="downloadBusy" :aria-label="$t('offline.downloadVolume')" :title="$t('offline.downloadVolume')"
+						@click="downloadChapters(volume.chapters)">
+						<manga-icon name="download" />
+					</button>
 				</div>
 				<div class="chapter-list" v-show="volume.isExpanded">
-					<navigator v-for="item in volume.chapters" :key="item.article_id"
-							   :url="getReaderUrl(item.article_id)"
-							   open-type="navigate">  
-						<div class="article" :class="{'is-last-read': item.article_chapter === lastReadChapter}" :data-chapter="item.article_chapter">
-							<div class="title">{{item.title}}</div>
-							<div class="last-read-tag" v-if="item.article_chapter === lastReadChapter">{{ $t('reader.articleList.readUpToHere') }}</div>
+					<view v-for="item in volume.chapters" :key="item.article_id" class="catalog-chapter-row">
+						<div class="article" :class="{'is-last-read': item.article_chapter === lastReadChapter}"
+							:data-chapter="item.article_chapter" @tap="openChapter(item)">
+							<div class="title">{{ item.title }}</div>
+							<view v-if="item.article_chapter === lastReadChapter || isDownloaded(item) || (offline && isDownloadable(item))"
+								class="chapter-labels">
+								<text class="last-read-tag" v-if="item.article_chapter === lastReadChapter">{{ $t('reader.articleList.readUpToHere') }}</text>
+								<text v-if="isDownloaded(item)" class="chapter-offline-label">{{ $t('offline.downloaded') }}</text>
+								<text v-else-if="offline && isDownloadable(item)" class="chapter-offline-label">
+									{{ $t(isCached(item) ? 'offline.cached' : 'offline.notCached') }}
+								</text>
+							</view>
 						</div>
-					</navigator>
+						<button v-if="isDownloaded(item)" class="catalog-icon-button catalog-download-action" :disabled="downloadBusy"
+							:aria-label="$t('offline.removeDownload')" :title="$t('offline.removeDownload')" @click="confirmRemoveDownload(item)">
+							<manga-icon name="trash" />
+						</button>
+						<button v-else-if="!offline && isDownloadable(item)" class="catalog-icon-button catalog-download-action"
+							:disabled="downloadBusy" :aria-label="$t('offline.download')" :title="$t('offline.download')" @click="downloadChapters([item])">
+							<manga-icon name="download" />
+						</button>
+					</view>
 				</div>
 			</div>
 		</div>
@@ -35,68 +72,142 @@
 </template>
 
 <script>
-import axios from 'axios'
+import { connection } from '../../lib/connectivity.js'
+import { buildReaderUrl, getReaderMode } from '../../common/reader-mode.js'
+import {
+	getReaderCatalog, getLocalReaderArticles, getLocalReadingProgress,
+	getDownloadedArticleIds, isReaderDownloadable, removeReaderDownload, mergeReaderCatalog
+} from '../../lib/offlineReader.js'
+import { queueReaderDownloads, cancelReaderDownloads, watchReaderDownloads } from '../../lib/readerDownloadQueue.js'
 import nothing from '../../components/nothing.vue'
+import MangaIcon from '../../components/manga-icon.vue'
 import darkModeMixin from '@/mixins/dark-mode.js'
 export default{
 	components:{
-		nothing
+		nothing, MangaIcon
 	},
 	mixins: [darkModeMixin],
 	data(){
 		return{
 			uid:0,
-			bookInfo:{},
 			articles:[],
 			volumeList: [],
 			lastReadChapter: null,
 			isLastReadVisible: true,
-			isLoading: true
+			isLoading: true,
+			catalogLoadError: false,
+			cachedIds: [],
+			downloadedIds: [],
+			downloadJob: null,
+			startingDownload: false
 		}
 	},
-	onLoad(option){
-		if(JSON.stringify(option) == "{}"){
+	computed: {
+		offline() { return connection.status !== 'online'; },
+		downloadState() { return this.downloadJob?.state === 'pending' ? this.downloadJob : null; },
+		downloadWaiting() { return Boolean(this.downloadState?.retryAt) || connection.status === 'offline'; },
+		downloadBusy() { return this.startingDownload || Boolean(this.downloadState); },
+		downloadMessage() {
+			return {
+				complete: 'offline.downloadComplete',
+				incomplete: 'offline.downloadIncomplete',
+				cancelled: 'offline.downloadCancelled'
+			}[this.downloadJob?.state] || '';
+		},
+		hasDownloadableChapters() { return this.articles.some(this.isDownloadable); },
+		canDownloadAll() {
+			return !this.downloadBusy && this.canDownloadVolume({ chapters: this.articles });
+		}
+	},
+	onLoad(option) {
+		this.uid = Number(option.id);
+		if (!this.uid) {
 			this.isLoading = false;
-			uni.showToast({
-				title: this.$t('reader.articleList.bookRequired'),
-				icon:'none',
-				duration: 2000
-			});
 			return;
 		}
-		this.uid = option.id;
-		this.lastReadChapter = Number(window.localStorage.getItem("ReaderHistory_" + this.uid));
-		axios.get(this.$baseUrl + '/library/get_articles?id=' + this.uid, {}).then((res) => {
-			this.articles = res.data;
-			this.processVolumes();
-			console.log(this.articles)
-			this.$nextTick(() => {
-				this.checkLastReadVisibility();
-			});
-		}).catch(function (error) {
-			uni.showToast({
-				title: error.toString(),
-				icon:'none',
-				duration: 2000
-			});
-		}).then(() => {
-			this.isLoading = false;
-		})
+		this.stopWatchingDownloads = watchReaderDownloads(this.uid, ({ job, downloaded }) => {
+			this.downloadJob = job;
+			this.downloadedIds = downloaded;
+		});
+		this.loadCatalog();
 	},
+	onShow() {
+		if (!this.uid) return;
+		getLocalReadingProgress(this.uid).then(progress => {
+			this.lastReadChapter = Number(progress?.article_chapter) || 0;
+			this.$nextTick(this.checkLastReadVisibility);
+		}).catch(() => {});
+	},
+	onUnload() { this.stopWatchingDownloads?.(); },
 	onPageScroll(e) {
 		this.checkLastReadVisibility();
 	},
 	methods: {
-		getReaderUrl(articleId) {
-			const readerProps = window.localStorage.getItem("readerProps");
-			const isPageReader = readerProps !== "text";
-			let url = isPageReader
-				? `/pages/readers/newReader/article?id=${articleId}`
-				: `/pages/readers/article_rich?id=${articleId}`;
-			if (this.uid) {
-				url += `&novelId=${this.uid}`;
+		async loadCatalog() {
+			try {
+				const [catalog, local, downloaded] = await Promise.all([
+					getReaderCatalog(this.$baseUrl, this.uid),
+					getLocalReaderArticles(this.uid).catch(() => []),
+					getDownloadedArticleIds(this.uid).catch(() => [])
+				]);
+				const catalogIds = new Set(catalog.map(article => article.article_id));
+				const retained = this.offline ? local : local.filter(article => downloaded.includes(article.article_id));
+				this.articles = mergeReaderCatalog(catalog, retained).map(article => ({
+					...article, localCatalogOnly: !catalogIds.has(article.article_id)
+				}));
+				this.cachedIds = local.map(article => article.article_id);
+				this.processVolumes();
+			} catch (_) {
+				this.catalogLoadError = true;
+			} finally {
+				this.isLoading = false;
+				this.$nextTick(this.checkLastReadVisibility);
 			}
-			return url;
+		},
+		isDownloaded(article) { return this.downloadedIds.includes(article.article_id); },
+		isCached(article) { return this.cachedIds.includes(article.article_id) || this.isDownloaded(article); },
+		isDownloadable: isReaderDownloadable,
+		canDownloadVolume(volume) {
+			return !this.offline && volume.chapters.some(article => this.isDownloadable(article) && !this.isDownloaded(article));
+		},
+		goBack() { uni.navigateBack(); },
+		openChapter(article) {
+			if (this.offline && !this.isCached(article)) {
+				uni.showToast({ title: this.$t('offline.chapterUnavailable'), icon: 'none' });
+				return;
+			}
+			uni.navigateTo({ url: buildReaderUrl(getReaderMode(), {
+				articleId: article.article_id, novelId: this.uid, local: this.offline || article.localCatalogOnly
+			}) });
+		},
+		async downloadChapters(articles) {
+			if (this.offline || this.downloadBusy) return;
+			this.startingDownload = true;
+			try {
+				await queueReaderDownloads(this.uid, articles.filter(this.isDownloadable).map(article => article.article_id));
+			} catch (_) {
+				uni.showToast({ title: this.$t('offline.storageError'), icon: 'none' });
+			} finally {
+				this.startingDownload = false;
+			}
+		},
+		cancelDownloads() {
+			cancelReaderDownloads(this.uid).catch(() => uni.showToast({ title: this.$t('offline.storageError'), icon: 'none' }));
+		},
+		confirmRemoveDownload(article) {
+			uni.showModal({
+				title: this.$t('offline.removeDownload'),
+				content: this.$t('offline.removeDownloadConfirm'),
+				success: async ({ confirm }) => {
+					if (!confirm) return;
+					try {
+						await removeReaderDownload(article.article_id);
+						this.cachedIds = (await getLocalReaderArticles(this.uid)).map(item => item.article_id);
+					} catch (_) {
+						uni.showToast({ title: this.$t('offline.storageError'), icon: 'none' });
+					}
+				}
+			});
 		},
 		checkLastReadVisibility() {
 			if (!this.lastReadChapter) {
@@ -164,11 +275,75 @@ export default{
 </script>
 
 <style scoped lang="less">
-	.content {
-		display: flex;
-		flex-direction: column;
+	.catalog-header {
+		position: sticky;
+		top: 0;
+		z-index: 120;
+		width: 100%;
+		padding-top: var(--loghome-safe-top, env(safe-area-inset-top, 0px));
+		background: var(--navigation-bar-background, var(--card-background));
+		border-bottom: 1px solid var(--border-color-light);
+	}
+	.catalog-header-bar {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+		align-items: center;
+		min-height: 44px;
+		padding: 0 8px;
+	}
+	.catalog-heading {
+		color: var(--text-color-primary);
+		font-size: 17px;
+		font-weight: 600;
+	}
+	.catalog-icon-button, .catalog-download-all {
+		display: inline-flex;
+		align-items: center;
 		justify-content: center;
-		flex-flow: wrap;
+		margin: 0;
+		padding: 0;
+		min-height: 44px;
+		border: 0;
+		background: transparent;
+		line-height: 1.2;
+
+		&::after { border: 0; }
+		&[disabled] { opacity: .45; background: transparent; }
+	}
+	.catalog-icon-button {
+		flex: none;
+		width: 44px;
+		color: var(--text-color-regular);
+		font-size: 18px;
+	}
+	.catalog-back {
+		justify-self: start;
+		color: var(--text-color-primary);
+		font-size: 22px;
+	}
+	.catalog-download-all {
+		justify-self: end;
+		padding: 0 6px;
+		color: var(--accent-text-color);
+		font-size: 13px;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+	.catalog-chapter-row, .volume-toggle, .catalog-download-progress {
+		display: flex;
+		align-items: center;
+	}
+	.catalog-chapter-row > .article, .volume-toggle { flex: 1; min-width: 0; }
+	.volume-toggle { justify-content: space-between; gap: 14rpx; }
+	.catalog-chapter-row { border-bottom: 1rpx solid var(--border-color, #eeeeee); }
+	.catalog-chapter-row .catalog-download-action { margin-right: 16rpx; }
+	.chapter-labels { display: flex; align-items: center; flex-wrap: wrap; gap: 10rpx; }
+	.chapter-offline-label { opacity: .68; font-size: 22rpx; }
+	.catalog-download-progress, .catalog-download-feedback { padding: 14rpx 28rpx; }
+	.catalog-download-progress { justify-content: space-between; gap: 16rpx; }
+	.catalog-download-progress button { margin: 0; }
+
+	.content {
 		background-color: #ffffff;
 		width:100vw;
 		min-height: 100vh;
@@ -209,13 +384,16 @@ export default{
 				
 				.chapter-list {
 					.article{
-						padding-left:35rpx;
-						border-bottom: #eeeeee 1rpx solid;
+						box-sizing: border-box;
+						min-height: 100rpx;
+						padding: 16rpx 12rpx 16rpx 35rpx;
+						display: flex;
+						flex-direction: column;
+						justify-content: center;
+						gap: 6rpx;
 						background-color: #ffffff;
-						position: relative;
 						
 						.dark-mode & {
-							border-bottom: #444 1rpx solid;
 							background-color: var(--background-color-secondary);
 						}
 						
@@ -223,7 +401,8 @@ export default{
 							font-size: 35rpx;
 							font-weight: normal;
 							color: #333333;
-							line-height: 100rpx;
+							line-height: 1.35;
+							overflow-wrap: anywhere;
 							
 							.dark-mode & {
 								color: var(--text-color-primary);
@@ -231,10 +410,6 @@ export default{
 						}
 						
 						.last-read-tag{
-							position: absolute;
-							right: 35rpx;
-							top: 50%;
-							transform: translateY(-50%);
 							font-size: 22rpx;
 							color: #ff6600;
 							background-color: #fff3e6;

@@ -1,14 +1,22 @@
 <script>
 import axios from 'axios'
+import { connection } from './lib/connectivity.js';
+import { flushReadingProgress } from './lib/offlineReader.js';
+import { startReaderDownloadWorker } from './lib/readerDownloadQueue.js';
+import { localAccountId } from './lib/offlineSession.js';
+import { getCachedFavorites, refreshFavorites } from './lib/offlineFavorites.js';
+import { flushOfflineDrafts } from './lib/offlineDraftSync.js';
 import h5PageAnimation from './components/h5-page-animation/';
 import { getReaderMode } from './common/reader-mode.js';
 import { initLanguage } from './common/lang.js';
+import { OFFLINE_SHELF_TAB, offlineTabsEnabled } from './common/offline-tabs.js';
 import '@/common/theme.scss';
 import '@/common/tabbar.scss';
 export default {
 	mixins: [h5PageAnimation],
 	onShow: function () {
-
+		flushReadingProgress(this.$baseUrl);
+		this.syncPendingWriterDrafts();
 	},
 	onHide: function () {
 		console.log('App Hide')
@@ -20,7 +28,19 @@ export default {
 		initLanguage();
 		// #ifdef H5
 		this.initTheme();
+		this._stopReaderDownloadWorker = startReaderDownloadWorker(this.$baseUrl);
 		this.setupTabbarClickEffects();
+		this.$watch(offlineTabsEnabled, offline => {
+			document.documentElement.classList.toggle('loghome-offline-tabs', offline);
+		}, { immediate: true });
+		this.$watch(() => offlineTabsEnabled() && ['/pages/library', '/pages/community/index'].includes(this.$route?.path), shouldOpenShelf => {
+			if (shouldOpenShelf) uni.switchTab({ url: OFFLINE_SHELF_TAB });
+		}, { immediate: true });
+		this.$watch(() => connection.status, (status, previous) => {
+			if (status !== 'offline' && (previous === 'offline' || !getCachedFavorites())) {
+				refreshFavorites(this.$baseUrl).catch(() => {});
+			}
+		}, { immediate: true });
 		// #endif
 		this.globalLoadingDom = document.getElementById("global-loading-box");
 		if (this.globalLoadingDom) {
@@ -63,7 +83,23 @@ export default {
 			globalLoadingDom: undefined
 		}
 	},
+	beforeDestroy() {
+		this._stopReaderDownloadWorker?.();
+		window.removeEventListener('storage', this.handleOfflineSessionChange);
+		document.removeEventListener('visibilitychange', this.syncPendingWriterDrafts);
+		clearInterval(this._offlineDraftSyncTimer);
+	},
 	methods: {
+		handleOfflineSessionChange(event) {
+			if (event.key === 'token') {
+				flushReadingProgress(this.$baseUrl);
+				this.syncPendingWriterDrafts();
+			}
+		},
+		syncPendingWriterDrafts() {
+			return flushOfflineDrafts(this.$baseUrl, () => document.visibilityState !== 'hidden' &&
+				!this.$route?.path?.startsWith('/pages/writers/chapterEditor'));
+		},
 		setupTabbarClickEffects() {
 			setTimeout(() => {
 				const tabbar = document.querySelector('.uni-tabbar');
@@ -114,11 +150,13 @@ export default {
 			let _this = this;
 			// 心跳，用于保持登陆状态、同步获取最新消息
 			function heartBeat() {
+				if (connection.status === "offline") return;
 				var baseUrl = _this.$baseUrl;
 				let tk = JSON.parse(window.localStorage.getItem('token')); if (tk) tk = tk.tk;
 				if (tk == null) return;
 				// 1. 执行心跳设施
 				axios.get(baseUrl + '/users/heartBeat', {
+					timeout: 6500,
 					headers: {
 						'Content-Type': 'application/json',
 						'Authorization': 'Bearer ' + tk
@@ -127,6 +165,7 @@ export default {
 					// 更新token
 					if (res.data && res.data.token && res.data.token.tk) {
 						window.localStorage.setItem('token', JSON.stringify(res.data.token));
+						localAccountId();
 					}
 
 					// 获取本地消息记录中的新消息
@@ -167,11 +206,11 @@ export default {
 
 						if (hasUnreadSystemMessage || hasUnreadPrivateMessage) {
 							uni.showTabBarRedDot({
-								index: 4
+								index: 3
 							});
 						} else {
 							uni.hideTabBarRedDot({
-								index: 4
+								index: 3
 							});
 						}
 					}).catch(function (error) {
@@ -187,46 +226,33 @@ export default {
 			// 之后每30秒执行一次心跳
 			setInterval(heartBeat, 30000);
 		},
-		updateNavidationBarTheme() {
-			if (this.$store.state.isDarkMode) {
-				uni.setTabBarStyle({
-					color: "#7A7E83",
-					selectedColor: "#91c49d",
-					borderStyle: "white",
-					backgroundColor: "#252525",
-				})
-				uni.setNavigationBarColor({
-					backgroundColor: "#000000",
-				})
-			} else {
-				uni.setTabBarStyle({
-					color: "#7A7E83",
-					selectedColor: "#276442",
-					borderStyle: "white",
-					backgroundColor: "#ffffff",
-				})
-				uni.setNavigationBarColor({
-					backgroundColor: "#ffffff",
-				})
-			}
-		},
-		updatePageState() {
-			this.updateNavidationBarTheme();
-			if (this.$store.state.isDarkMode) {
-				document.body.classList.add('dark-mode');
-			} else {
-				document.body.classList.remove('dark-mode');
-			}
+		updateSystemBarTheme(path) {
+			const bridge = window.jsBridge;
+			if (!bridge || !bridge.inApp) return;
+			const dark = this.$store.state.isDarkMode || path === '/pages/readers/bookInfo';
+			bridge.ready(() => bridge.setSystemUIStyle(dark ? '#252525' : '#ffffff'));
 		},
 		// 初始化主题模式
 		initTheme() {
 			const savedTheme = window.localStorage.getItem('themeMode');
-			const themeMode = savedTheme === 'dark' ? 'dark' : 'light';
+			const systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+			const themeMode = savedTheme === 'dark' || savedTheme === 'light'
+				? savedTheme
+				: (systemDark ? 'dark' : 'light');
 			this.applyTheme(themeMode);
 
-			// 将缺失或旧的 system 值迁移为明确的项目主题。
-			if (savedTheme !== themeMode) {
-				window.localStorage.setItem('themeMode', themeMode);
+			if (window.matchMedia) {
+				const media = window.matchMedia('(prefers-color-scheme: dark)');
+				const onSystemThemeChange = (event) => {
+					if (!window.localStorage.getItem('themeMode')) {
+						this.applyTheme(event.matches ? 'dark' : 'light');
+					}
+				};
+				if (typeof media.addEventListener === 'function') {
+					media.addEventListener('change', onSystemThemeChange);
+				} else if (typeof media.addListener === 'function') {
+					media.addListener(onSystemThemeChange);
+				}
 			}
 		},
 		applyTheme(themeMode, persist = false) {
@@ -234,23 +260,20 @@ export default {
 			const isDarkMode = normalizedTheme === 'dark';
 			const nativeThemeBackground = isDarkMode ? '#252525' : '#ffffff';
 
-			if (isDarkMode) {
-				document.documentElement.classList.add('dark-mode');
-			} else {
-				document.documentElement.classList.remove('dark-mode');
-			}
+			document.documentElement.classList.toggle('dark-mode', isDarkMode);
+			document.body.classList.toggle('dark-mode', isDarkMode);
 
 			this.$store.commit('updateThemeMode', normalizedTheme);
 			this.$store.commit('updateDarkMode', isDarkMode);
 			if (persist) {
 				window.localStorage.setItem('themeMode', normalizedTheme);
+				this.updateSystemBarTheme(this.$route && this.$route.path);
 			}
 			if (window.jsBridge && typeof window.jsBridge.rememberThemeBackground === 'function') {
 				window.jsBridge.ready(() => {
 					window.jsBridge.rememberThemeBackground(nativeThemeBackground).catch(() => {});
 				});
 			}
-			this.updatePageState();
 		},
 		// 切换主题模式
 		toggleTheme() {
@@ -403,6 +426,7 @@ export default {
 			}
 		},
 		checkPopupPoster(path) {
+			if (connection.status !== 'online') return;
 			const popupBox = document.getElementById("popup-poster-box");
 			if (!popupBox) return;
 
@@ -490,21 +514,27 @@ export default {
 		// }
 
 		// 获取整站设置状态，并决定应用哪些，比如是否开启全局灰色模式等。
-		axios.get(this.$baseUrl + '/app/get_site_set', {}).then((res) => {
+		axios.get(this.$baseUrl + '/app/get_site_set', { timeout: 6500 }).then((res) => {
 			if (res.data.mourn == 1) {
 				let bodyDOM = document.querySelector("html");
 				bodyDOM.classList.add("mourn");
 			}
-		}).catch(function (error) {
-			uni.showToast({
-				title: error.toString(),
-				icon: 'none',
-				duration: 2000
-			});
-		})
+		}).catch(() => {});
+
+		this.$watch(() => connection.status, status => {
+			if (status === 'online') flushReadingProgress(this.$baseUrl);
+			if (status !== 'offline') this.syncPendingWriterDrafts();
+		});
+		window.addEventListener('storage', this.handleOfflineSessionChange);
+		document.addEventListener('visibilitychange', this.syncPendingWriterDrafts);
+		this._offlineDraftSyncTimer = setInterval(this.syncPendingWriterDrafts, 45000);
+		this.syncPendingWriterDrafts();
 
 		// 获取顶栏状态
 		this.$router.afterEach((to, from, next) => {
+			if (from.path.startsWith('/pages/writers/chapterEditor')) {
+				this.$nextTick(this.syncPendingWriterDrafts);
+			}
 			// 检查弹窗海报
 			this.checkPopupPoster(to.path);
 
@@ -533,24 +563,8 @@ export default {
 				// 		item.style.height = item.getBoundingClientRect().height - window.jsBridge.statusBarHeight + `px`;
 				// 	}
 				// })
-
-				// 状态栏颜色调节
-				let navigationbarColorExceptions = [
-					{
-						path: "/pages/readers/bookInfo",
-						backgroundColor: "#252525",
-					},
-				]
-				window.jsBridge.ready(() => {
-					for (let item of navigationbarColorExceptions) {
-						if (item.path == to.path) {
-							window.jsBridge.setSystemUIStyle(item.backgroundColor);
-							return;
-						}
-					}
-					window.jsBridge.setSystemUIStyle(this.$store.state.isDarkMode ? "#252525" : "#ffffff");
-				})
 			}
+			this.updateSystemBarTheme(to.path);
 
 			if (window.sessionStorage.getItem("hideBack") == "true") {
 				setTimeout(() => {

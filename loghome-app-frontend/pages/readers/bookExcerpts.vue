@@ -180,40 +180,29 @@ export default {
     },
     
     navigateToArticle(articleId, paragraphId) {
+      const pid = Number(paragraphId);
+      const hasValidParagraph = Number.isFinite(pid) && pid > 0;
       // 如果是组件模式，触发navigate事件
       if (this.componentMode) {
         this.$emit('navigate', { 
           articleId, 
-          paragraphId 
+          paragraphId: hasValidParagraph ? pid : -1,
+          paragraphLost: !hasValidParagraph
         });
       } else {
         // 否则直接跳转到对应的文章和段落
         const readerProps = window.localStorage.getItem("readerProps");
         const isPageReader = readerProps !== "text";
         const baseUrl = isPageReader ? '/pages/readers/newReader/article' : '/pages/readers/article_rich';
+        const querySuffix = hasValidParagraph ? `&paragraphId=${pid}` : '&paragraphLost=1';
         uni.navigateTo({
-          url: `${baseUrl}?id=${articleId}&paragraphId=${paragraphId}`
+          url: `${baseUrl}?id=${articleId}${querySuffix}`
         });
       }
     },
     
     navigateToArticleByParagraph(excerpt) {
-        console.log(excerpt);
-      // 如果是组件模式，触发navigate事件
-      if (this.componentMode) {
-        this.$emit('navigate', { 
-          articleId: excerpt.article_id || '', 
-          paragraphId: excerpt.paragraph_id 
-        });
-      } else {
-        // 否则直接跳转到对应的文章和段落
-        const readerProps = window.localStorage.getItem("readerProps");
-        const isPageReader = readerProps !== "text";
-        const baseUrl = isPageReader ? '/pages/readers/newReader/article' : '/pages/readers/article_rich';
-        uni.navigateTo({
-          url: `${baseUrl}?id=${excerpt.article_id || ''}&paragraphId=${excerpt.paragraph_id}`
-        });
-      }
+      this.navigateToArticle(excerpt.article_id || '', excerpt.paragraph_id);
     },
     
     async deleteExcerpt(centoId) {

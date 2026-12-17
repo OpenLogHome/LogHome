@@ -28,6 +28,7 @@ export class WriterSession {
     this.saving = null;
     this.baseWriter = null;
     this.supportsConditionalSave = false;
+    this.unacknowledgedUploads = [];
   }
   state(status, detail = "") {
     if (!this.closed) this.onState({ status, detail });
@@ -139,8 +140,51 @@ export class WriterSession {
     }
     return this.upload(captured, signature, snapshot);
   }
-  async upload(captured, signature, snapshot) {
+  isOwnUnacknowledgedRemote(remote) {
+    if (!remote || !this.unacknowledgedUploads.length) return false;
+    const remoteSessionId = remote.edit_session_id || "";
+    if (remoteSessionId && remoteSessionId !== this.sessionId) return false;
+    const remoteSignature = writerSignature(remote);
+    const remoteCreateTime = remote.create_time
+      ? String(remote.create_time)
+      : "";
+    return this.unacknowledgedUploads.some((entry) => {
+      if (remoteCreateTime && entry.create_time !== remoteCreateTime)
+        return false;
+      if (entry.signature === remoteSignature) return true;
+      return Boolean(
+        remoteSessionId === this.sessionId &&
+          remoteCreateTime &&
+          entry.title === (remote.title || "")
+      );
+    });
+  }
+  recordUnacknowledgedUpload(entry) {
+    this.unacknowledgedUploads = [
+      ...this.unacknowledgedUploads.filter(
+        (item) =>
+          item.create_time !== entry.create_time ||
+          item.signature !== entry.signature
+      ),
+      entry,
+    ].slice(-5);
+  }
+  acknowledgeSnapshot(captured, meta) {
+    this.baseline = writerSignature(captured);
+    this.baseWriter = meta?.content_hash
+      ? { content_hash: meta.content_hash, title: meta.title ?? captured.title }
+      : null;
+    this.unacknowledgedUploads = [];
+    if (this.article && meta) {
+      if (meta.updated_at) this.article.updated_at = meta.updated_at;
+      if (meta.create_time) this.article.create_time = meta.create_time;
+      if (meta.content_hash) this.article.content_hash = meta.content_hash;
+    }
+  }
+  async upload(captured, signature, snapshot, retried = false) {
     this.state("saving");
+    const createTime = writerTime();
+    let attemptedUpload = false;
     try {
       const baseWriter = this.supportsConditionalSave && this.baseWriter;
       if (!baseWriter) {
@@ -148,36 +192,91 @@ export class WriterSession {
           id: captured.article_id,
         });
         if (remote && writerSignature(remote) !== this.baseline) {
-          const error = new Error("云端内容已变化，请比较本机与云端版本后继续");
-          error.remote = remote;
-          throw error;
+          if (this.isOwnUnacknowledgedRemote(remote)) {
+            this.setBaseline(remote);
+            if (this.article) {
+              if (remote.updated_at) this.article.updated_at = remote.updated_at;
+              if (remote.create_time) this.article.create_time = remote.create_time;
+              if (remote.content_hash) this.article.content_hash = remote.content_hash;
+            }
+            if (signature === this.baseline) {
+              await this.backup(false);
+              this.state(
+                writerSignature(this.article) === signature
+                  ? "synced"
+                  : "pending"
+              );
+              return { writer_snapshot: remote };
+            }
+          } else {
+            const error = new Error("云端内容已变化，请比较本机与云端版本后继续");
+            error.remote = remote;
+            throw error;
+          }
         }
       }
+      const unacknowledged = this.unacknowledgedUploads.map(
+        ({ create_time, title }) => ({ create_time, title })
+      );
+      const conditionalBase =
+        this.supportsConditionalSave && this.baseWriter
+          ? unacknowledged.length
+            ? { ...this.baseWriter, unacknowledged }
+            : this.baseWriter
+          : null;
+      attemptedUpload = true;
       const result = await this.api.post("upload_article_writer", {
         article_id: captured.article_id,
         novel_id: captured.novel_id,
         title: captured.title,
         content: captured.content,
-        create_time: writerTime(),
+        create_time: createTime,
         is_fast_save: !snapshot,
         edit_session_id: this.sessionId,
-        ...(baseWriter ? { base_writer: baseWriter } : {}),
+        ...(conditionalBase ? { base_writer: conditionalBase } : {}),
       });
-      this.baseline = signature;
       const meta = result && result.writer_snapshot;
-      this.baseWriter = meta?.content_hash
-        ? { content_hash: meta.content_hash, title: meta.title ?? captured.title }
-        : null;
+      this.acknowledgeSnapshot(captured, meta);
       await this.backup(false);
       this.state(
         writerSignature(this.article) === signature ? "synced" : "pending"
       );
       return result;
     } catch (error) {
+      if (
+        attemptedUpload &&
+        (!error.status || error.status >= 500) &&
+        error.data?.code !== "writer_revision_conflict"
+      ) {
+        this.recordUnacknowledgedUpload({
+          signature,
+          title: captured.title || "",
+          create_time: createTime,
+        });
+      }
       if (error.data?.code === "writer_revision_conflict") {
-        error.remote = await this.api.get("get_article_writer", {
-          id: captured.article_id,
-        }).catch(() => null);
+        const remote = await this.api
+          .get("get_article_writer", {
+            id: captured.article_id,
+          })
+          .catch(() => null);
+        if (!retried && remote && this.isOwnUnacknowledgedRemote(remote)) {
+          this.setBaseline(remote);
+          if (this.article) {
+            if (remote.updated_at) this.article.updated_at = remote.updated_at;
+            if (remote.create_time) this.article.create_time = remote.create_time;
+            if (remote.content_hash) this.article.content_hash = remote.content_hash;
+          }
+          if (signature === this.baseline) {
+            await this.backup(false);
+            this.state(
+              writerSignature(this.article) === signature ? "synced" : "pending"
+            );
+            return { writer_snapshot: remote };
+          }
+          return this.upload(captured, signature, snapshot, true);
+        }
+        error.remote = remote;
       }
       this.state(error.remote ? "conflict" : "offline", error.message);
       throw error;
@@ -194,6 +293,7 @@ export class WriterSession {
     this.baseWriter = article.content_hash
       ? { content_hash: article.content_hash, title: article.title || "" }
       : null;
+    this.unacknowledgedUploads = [];
   }
   async close() {
     clearInterval(this.heartbeat);

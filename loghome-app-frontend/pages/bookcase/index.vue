@@ -1,7 +1,7 @@
 <template>
-	<view class="content" v-dark>
+	<view class="content" :class="{ 'shelf-tab': isShelfTab }" v-dark>
 		<div class="tabBar" v-dark>
-			<uni-icons type="left" size="27" color="310000" class="backBtn" @click="goBack" style="position: absolute; z-index: 10;"/>
+			<uni-icons v-if="!isShelfTab" type="left" size="27" color="310000" class="backBtn" @click="goBack" style="position: absolute; z-index: 10;"/>
 			<lgd-tab class="tab" :firstTab="firstTab" :tabValue="tabLabels" @getIndex="changeTab" :textColor="$store.state.isDarkMode ? '#ffffff' : '#2d2d2d'"
 				ref="tabDom" :underBarBias="-0"/>
 		</div>
@@ -16,6 +16,9 @@
 			@touchstart="onTouchStart" @touchmove="onTouchMove" @touchend="onTouchEnd" @touchcancel="onTouchCancel">
 			<div class="bookcase-track" ref="trackDom" :style="trackStyle">
 				<div class="bookcase-pane">
+					<view v-if="tabLoaded[0] && !tabLoading[0] && !likedBooksAll.length" class="favorites-state" role="status">
+						{{ $t(favoritesSynced ? 'library.bookcase.noFavorites' : 'offline.favoritesNotCached') }}
+					</view>
 					<div class="bookcase">
 						<bookInCase v-for="item in likedBooksOnShow" :bookName="item.name" :picUrl="item.picUrl" :updateInfo="item.updateInfo" :key="item.novel_id"
 							@click.native="readBook(item.novel_id)"></bookInCase>
@@ -29,7 +32,7 @@
 				</div>
 			</div>
 		</div>
-		<div class="underBar"></div>
+		<div v-if="!isShelfTab" class="underBar"></div>
 	</view>
 </template>
 
@@ -38,6 +41,10 @@
 	import uniSearchBar from '../../uni_modules/uni-search-bar/components/uni-search-bar/uni-search-bar.vue'
 	import axios from 'axios'
 	import { articleDB } from '../../lib/db.js'
+	import { connection, isOffline } from '../../lib/connectivity.js'
+	import { getCachedFavorites, refreshFavorites } from '../../lib/offlineFavorites.js'
+	import { localAccountId, onlineSession, readAccountSnapshot, writeAccountSnapshot } from '../../lib/offlineSession.js'
+	import { getOfflineReaderUrl, getLocalShelfBooks, mergeShelfHistory } from '../../lib/offlineReader.js'
 
 	// 滑动手势参数
 	const SWIPE_SLOP = 10;          // 触发方向锁定的最小位移（px）
@@ -54,6 +61,7 @@
 			uniSearchBar
 		},
 		data() {
+			const initialTab = this.$options.shelfTab ? 1 : 0;
 			let windowWidth = 375;
 			try {
 				if (typeof uni !== 'undefined' && uni.getSystemInfoSync) {
@@ -63,6 +71,7 @@
 			return {
 				// 两个书架的数据各自独立，双面板常驻渲染，切换时不再销毁重建
 				likedBooksAll: [],
+				favoritesSynced: false,
 				historyBooksAll: [],
 				updateInfo: new Map(),
 				isOffline: false,
@@ -71,8 +80,8 @@
 					{ key: 'favorites', labelKey: 'library.bookcase.tabs.favorites' },
 					{ key: 'history', labelKey: 'library.bookcase.tabs.history' }
 				],
-				curTabIndex: 0,
-				firstTab: 0,
+				curTabIndex: initialTab,
+				firstTab: initialTab,
 				windowWidth: windowWidth,
 				// 滑动状态
 				isSwiping: false,        // 是否正在跟手拖动（拖动中禁用过渡动画）
@@ -96,6 +105,12 @@
 			}
 		},
 		computed: {
+			connectionStatus() {
+				return connection.status;
+			},
+			isShelfTab() {
+				return this.$options.shelfTab === true;
+			},
 			tabLabels() {
 				return this.tabs.map(tab => this.$t(tab.labelKey));
 			},
@@ -114,6 +129,11 @@
 						? 'none'
 						: `transform ${SETTLE_DURATION}ms cubic-bezier(0.22, 0.61, 0.36, 1)`
 				};
+			}
+		},
+		watch: {
+			connectionStatus(status, previous) {
+				if (status !== 'offline' && (previous === 'offline' || !this.favoritesSynced)) this.getLikedBooks();
 			}
 		},
 		methods: {
@@ -190,35 +210,13 @@
 				if (this.isSwiping) return;
 				if (now - this.lastSwipeEndTime < CLICK_GUARD_TIME) return;
 				if (now - this.longPressFireTime < 500) return;
-				if (this.isOffline) {
-					//如果是离线，则获取阅读记录、并直接跳转到对应章节。
-					let history = 0;
-					//本地阅读记录管理
-					let readingHistory = window.localStorage.getItem("ReaderHistory_" + novel_id);
-					if (readingHistory != null) {
-						history = readingHistory;
-					}
-					let articles = await articleDB.articles.where("novel_id").equals(novel_id).toArray();
-					if(articles.length > 0){
-						const readerProps = window.localStorage.getItem("readerProps");
-						const isPageReader = readerProps !== "text";
-						const url = isPageReader
-							? `../readers/newReader/article?id=${articles[history].article_id}&novelId=${novel_id}`
-							: `../readers/article_rich?id=${articles[history].article_id}`;
-						uni.navigateTo({
-							url
-						})
-					} else {
-						uni.showToast({
-							title: this.$t('library.bookcase.uncachedBook'),
-							icon: 'none'
-						})
-					}
-				} else {
-					uni.navigateTo({
-						url: '../readers/bookInfo?id=' + novel_id + '&from=bookcase'
-					})
+				if (this.isOffline || isOffline()) {
+					const url = await getOfflineReaderUrl(novel_id).catch(() => '');
+					if (url) uni.navigateTo({ url });
+					else uni.navigateTo({ url: '/pages/readers/allArticles?id=' + Number(novel_id) });
+					return;
 				}
+				uni.navigateTo({ url: '../readers/bookInfo?id=' + novel_id + '&from=bookcase' });
 			},
 			gotoManage() {
 				uni.navigateTo({
@@ -431,155 +429,61 @@
 					console.error('检查书籍更新失败:', error)
 				}
 			},
-			async getLikedBooks(showLoading = false){
+			async getLikedBooks(showLoading = false) {
 				if (this.tabLoading[0]) return;
 				this.tabLoading[0] = true;
-				if (showLoading) {
-					uni.showLoading({
-						title: this.$t('library.bookcase.loading')
-					});
-				}
-				if (this.$isFromLogin) {
-					this.$isFromLogin = false;
-					this.tabLoading[0] = false;
-					if (showLoading) uni.hideLoading();
-					uni.switchTab({
-						url: '../library'
-					})
-					return;
-				}
-
-				// 清空更新信息
-				this.updateInfo = new Map();
-
-				let tk = JSON.parse(window.localStorage.getItem('token'));
-				if (tk) tk = tk.tk;
-
+				const accountId = localAccountId();
+				const cached = getCachedFavorites(accountId);
+				this.likedBooksAll = cached || [];
+				this.favoritesSynced = cached !== null;
+				this.tabLoaded[0] = true;
+				this.isOffline = isOffline();
 				try {
-					const res = await axios.get(this.$baseUrl + '/bookcase/get_likes_of', {
-						headers: {
-							'Content-Type': 'application/json',
-							'Authorization': "Bearer " + tk
-						}
-					});
-
-					// 检查书籍更新（基于本次拉取的数据）
-					await this.checkBooksUpdates(res.data);
-
-					// 加工与排序全部在局部变量上完成，最后只做一次赋值：
-					// 静默刷新时不再出现“先赋原始数据、角标消失、再排序回填”的中间态，
-					// 数据无变化时零 DOM 变化，切回收藏不再闪动
-					let books = res.data.map(book => {
-						return {
-							...book,
-							updateInfo: this.updateInfo.get(book.novel_id)
-						};
-					});
-
-					// 按更新时间排序（有更新的在前，更新时间越新越靠前）
-					books.sort(function(item1, item2) {
-						const item1HasUpdate = item1.updateInfo && item1.updateInfo.has_updates;
-						const item2HasUpdate = item2.updateInfo && item2.updateInfo.has_updates;
-
-						// 有更新的书籍优先
-						if (item1HasUpdate && !item2HasUpdate) return -1;
-						if (!item1HasUpdate && item2HasUpdate) return 1;
-
-						// 都有更新或都没更新时，按更新时间排序
-						if (item1HasUpdate && item2HasUpdate) {
-							const time1 = item1.updateInfo.latest_update_time ? new Date(item1.updateInfo.latest_update_time) : new Date(0);
-							const time2 = item2.updateInfo.latest_update_time ? new Date(item2.updateInfo.latest_update_time) : new Date(0);
-							return time2 - time1;
-						} else {
-							return (Date.parse(item2.update_time) - Date.parse(item1.update_time));
-						}
-					});
-
+					const books = await refreshFavorites(this.$baseUrl);
+					if (!books || accountId !== localAccountId()) return;
 					this.likedBooksAll = books;
-					this.tabLoaded[0] = true;
-					window.localStorage.setItem("LogHomeLikedBooks", JSON.stringify(res.data));
-
-					// 预加载“历史”书架，保证滑动切换时内容即时可见
-					if (!this.tabLoaded[1] && !this.tabLoading[1]) {
-						this.getHistoryBooks(false);
-					}
-				} catch (error) {
-					console.log(error);
-					if (error.message == "Request failed with status code 401") {
-						window.localStorage.removeItem('token');
-						this.$isFromLogin = true;
-						uni.navigateTo({
-							url: '../users/login?msg=' + 'unAuthorized'
-						});
-					} else {
-						//获取本地数据
-						this.isOffline = true;
-						let localData = window.localStorage.getItem("LogHomeLikedBooks");
-						if (localData) {
-							this.likedBooksAll = JSON.parse(localData);
-							this.tabLoaded[0] = true;
-						}
-					}
+					this.favoritesSynced = true;
+					this.updateInfo = new Map();
+					this.isOffline = isOffline();
+					await this.checkBooksUpdates(books);
+					if (accountId !== localAccountId()) return;
+					this.likedBooksAll = books.map(book => ({ ...book, updateInfo: this.updateInfo.get(book.novel_id) }))
+						.sort((a, b) => Number(Boolean(b.updateInfo?.has_updates)) - Number(Boolean(a.updateInfo?.has_updates)) ||
+							Date.parse(b.updateInfo?.latest_update_time || b.update_time) - Date.parse(a.updateInfo?.latest_update_time || a.update_time));
+				} catch (_) {
+					this.isOffline = isOffline();
 				} finally {
 					this.tabLoading[0] = false;
 					if (showLoading) uni.hideLoading();
+					if (!this.tabLoaded[1] && !this.tabLoading[1]) this.getHistoryBooks();
 				}
 			},
-			getHistoryBooks(showLoading = false){
+			async getHistoryBooks(showLoading = false) {
 				if (this.tabLoading[1]) return;
 				this.tabLoading[1] = true;
-				if (showLoading) {
-					uni.showLoading({
-						title: this.$t('library.bookcase.loading')
+				const accountId = localAccountId();
+				const { token } = onlineSession();
+				const local = readAccountSnapshot('history', accountId, []);
+				this.historyBooksAll = local;
+				this.tabLoaded[1] = true;
+				try {
+					const localBooks = await getLocalShelfBooks(accountId).catch(() => []);
+					if (accountId !== localAccountId()) return;
+					this.historyBooksAll = mergeShelfHistory(local, localBooks);
+					if (!token || isOffline()) return;
+					const res = await axios.get(this.$baseUrl + '/library/reading_history', {
+						headers: { Authorization: 'Bearer ' + token }, timeout: 6500
 					});
-				}
-				let tk = JSON.parse(window.localStorage.getItem('token'));
-				if (tk) tk = tk.tk;
-				if (!tk) {
-					let readerHistory = JSON.parse(window.localStorage.getItem("loghomeReaderHistory"));
-					if(readerHistory != null){
-						readerHistory.reverse();
-						this.historyBooksAll = readerHistory;
-						this.tabLoaded[1] = true;
-					}
+					if (accountId !== localAccountId() || !Array.isArray(res.data)) return;
+					const history = mergeShelfHistory(res.data, local);
+					this.historyBooksAll = mergeShelfHistory(history, localBooks);
+					writeAccountSnapshot('history', history, accountId);
+				} catch (_) {
+					this.isOffline = isOffline();
+				} finally {
 					this.tabLoading[1] = false;
 					if (showLoading) uni.hideLoading();
-					return;
 				}
-
-				axios.get(this.$baseUrl + '/library/reading_history', {
-					headers: {
-						'Content-Type': 'application/json',
-						'Authorization': 'Bearer ' + tk
-					}
-				}).then((res) => {
-					if (Array.isArray(res.data) && res.data.length > 0) {
-						this.historyBooksAll = res.data;
-						this.tabLoaded[1] = true;
-						window.localStorage.setItem("loghomeReaderHistory", JSON.stringify(res.data));
-						return;
-					}
-
-					let readerHistory = JSON.parse(window.localStorage.getItem("loghomeReaderHistory"));
-					if(readerHistory != null){
-						readerHistory.reverse();
-						this.historyBooksAll = readerHistory;
-						this.tabLoaded[1] = true;
-					}
-				}).catch((error) => {
-					if (error && error.message == "Request failed with status code 401") {
-						window.localStorage.removeItem('token');
-					}
-					let readerHistory = JSON.parse(window.localStorage.getItem("loghomeReaderHistory"));
-					if(readerHistory != null){
-						readerHistory.reverse();
-						this.historyBooksAll = readerHistory;
-						this.tabLoaded[1] = true;
-					}
-				}).then(() => {
-					this.tabLoading[1] = false;
-					if (showLoading) uni.hideLoading();
-				});
 			},
 			goBack() {
 				uni.navigateBack();
@@ -588,6 +492,7 @@
 		onLoad() {
 			// 页面初始化时加载当前tab的数据
 			this.loadTabData(this.curTabIndex);
+			if (this.curTabIndex === 1) this.getLikedBooks();
 			// 屏幕宽度变化（旋转/分屏）时同步面板宽度
 			this._onResize = () => {
 				try {
@@ -620,6 +525,8 @@
 </script>
 
 <style scoped lang="scss">
+
+
 	.content {
 		background-color: #f2f2f2;
 		font-size: 30rpx;
@@ -629,6 +536,9 @@
 		height: 100vh;
 		box-sizing: border-box;
 		overflow: hidden;
+		&.shelf-tab {
+			height: calc(100vh - var(--window-bottom, 0px));
+		}
 		&.dark-mode{
 			background-color: #1E1E1E;
 		}
@@ -713,6 +623,12 @@
 		flex-flow: wrap;
 		padding: 0 20rpx;
 		padding-bottom: 40rpx;
+	}
+
+	.favorites-state {
+		padding: 36rpx 28rpx 12rpx;
+		text-align: center;
+		color: var(--text-color-regular);
 	}
 
 	div.searchBar {

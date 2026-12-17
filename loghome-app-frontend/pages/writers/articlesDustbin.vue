@@ -44,6 +44,9 @@ import uniCollapse from '../../uni_modules/uni-collapse/components/uni-collapse/
 import uniCollapseItem from '../../uni_modules/uni-collapse/components/uni-collapse-item/uni-collapse-item.vue'
 import uniIcons from '../../uni_modules/uni-icons/components/uni-icons/uni-icons.vue'
 import { writerArticleDB } from "../../lib/db.js"
+import { localAccountId } from "../../lib/offlineSession.js"
+import { removeOfflineDraft } from "../../lib/offlineWriter.js"
+import { clearWriterSyncState } from "../../lib/writerSyncState.js"
 import crypto from 'crypto'
 
 export default{
@@ -343,7 +346,16 @@ export default{
 								}
 							},
 						)
-						.then(function(response) {
+						.then(async function(response) {
+							const accountId = _this.currentUserId || localAccountId();
+							if (accountId) {
+								await removeOfflineDraft(accountId, article_id, {
+									novelId: _this.uid,
+									clearSnapshot: true,
+									clearLegacy: true,
+								}).catch(() => {});
+								clearWriterSyncState(accountId, article_id);
+							}
 							uni.showToast({
 								title: _this.$t('common.deleted'),
 								icon: 'none',

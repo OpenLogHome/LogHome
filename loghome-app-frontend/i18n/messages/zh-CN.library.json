@@ -56,6 +56,7 @@
       "offlineMode": "离线模式"
     },
     "bookcase": {
+      "noFavorites": "还没有收藏的作品",
       "tabs": {
         "favorites": "收藏",
         "history": "历史"
@@ -97,7 +98,16 @@
     "bookInCase": {
       "badgeManga": "漫画",
       "badgeWorld": "世界",
-      "updateChapters": "更新{{count}}章"
+      "updateChapters": "更新{{count}}章",
+      "certification": {
+        "gold": "冠军",
+        "silver": "亚军",
+        "bronze": "季军",
+        "green": "参赛选手",
+        "blue": "认证荣誉",
+        "purple": "2025 干草块文会评委",
+        "ender": "2026 干草块文会评委"
+      }
     },
     "reportNovel": {
       "title": "举报作品",

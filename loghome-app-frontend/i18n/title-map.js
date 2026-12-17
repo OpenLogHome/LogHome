@@ -32,6 +32,7 @@ export const routeTitleKeys = {
 	"pages/apps/miniapp": "titles.pages.apps.miniapp",
 	"pages/writers/newEssay": "titles.pages.writers.newEssay",
 	"pages/writers/changeEssayInfo": "titles.pages.writers.changeEssayInfo",
+	"pages/writers/exportNovel": "titles.pages.writers.exportNovel",
 	"pages/writers/sortArticles": "titles.pages.writers.sortArticles",
 	"pages/writers/chapterTimeMachine": "titles.pages.writers.chapterTimeMachine",
 	"pages/users/avater_upload": "titles.pages.users.avater_upload",

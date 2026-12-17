@@ -15,6 +15,7 @@
 					</view>
 					<view class="card-time">{{ local.time }}</view>
 					<view class="card-editor" v-if="local.editorLabel">{{ local.editorLabel }}</view>
+				<view class="card-preview" v-if="local.preview">{{ local.preview }}</view>
 					<view class="card-stats">
 						<text class="stat-item">{{ $t('common.conflict.wordCount', { count: local.textCount }) }}</text>
 						<text class="stat-item">{{ $t('common.conflict.imageCount', { count: local.imageCount }) }}</text>
@@ -30,6 +31,7 @@
 					</view>
 					<view class="card-time">{{ cloud.time }}</view>
 					<view class="card-editor" v-if="cloud.editorLabel">{{ cloud.editorLabel }}</view>
+				<view class="card-preview" v-if="cloud.preview">{{ cloud.preview }}</view>
 					<view class="card-stats">
 						<text class="stat-item">{{ $t('common.conflict.wordCount', { count: cloud.textCount }) }}</text>
 						<text class="stat-item">{{ $t('common.conflict.imageCount', { count: cloud.imageCount }) }}</text>
@@ -57,6 +59,7 @@ export default {
 				textCount: 0,
 				imageCount: 0,
 				editorLabel: '',
+				preview: '',
 				selectLabel: '',
 			};
 		},
@@ -205,6 +208,17 @@ export default {
 	color: #8a5c35;
 	margin-bottom: 16rpx;
 	line-height: 1.5;
+}
+
+.card-preview {
+	font-size: 26rpx;
+	color: #444;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: 140rpx;
+	overflow: auto;
+	margin-bottom: 16rpx;
 }
 
 .card-stats {

@@ -205,7 +205,7 @@ registerReaderExcerpts(router, { auth, query });
 router.post('/remove_article_cento', auth, async function (req, res) {
 	try {
 		await query(
-			'UPDATE article_cento SET is_delete = 1 WHERE article_cento_id = ? AND user_id = ?',
+			'UPDATE article_cento SET is_delete = 1 WHERE article_cento_id = ? AND user_id = ? AND is_delete = 0',
 			[req.body.article_cento_id, req.user[0].user_id],
 		);
 		res.end('success');
@@ -218,7 +218,7 @@ router.post('/remove_article_cento', auth, async function (req, res) {
 router.post('/get_paragraph_comment_amount', async function(req, res){
 	try{
 		let result = await query(`SELECT COUNT(*) count FROM novel_comments n, article_cento c WHERE n.cento_id != 0
-        AND n.deleted = 0 AND n.cento_id = c.article_cento_id AND c.paragraph_id = ? AND c.article_id = ?`, [
+        AND n.reply_to_id = -1 AND n.deleted = 0 AND n.cento_id = c.article_cento_id AND c.paragraph_id = ? AND c.article_id = ?`, [
 			req.body.paragraph_id, req.body.article_id,
 		]);
 		res.end(JSON.stringify(result));
@@ -244,6 +244,7 @@ router.post('/get_paragraph_comment_amounts', async function(req, res){
 			FROM novel_comments n
 			INNER JOIN article_cento c ON n.cento_id = c.article_cento_id
 			WHERE n.cento_id != 0
+			  AND n.reply_to_id = -1
 			  AND n.deleted = 0
 			  AND c.article_id = ?
 			  AND c.paragraph_id IN (?)
@@ -882,179 +883,13 @@ async function novelStatistics() {
 //每晚凌晨三点的小说数据统计功能,记录全站小说数据情况
 schedule.scheduleJob('0 0 3 * * *', novelStatistics);
 
-// ---------- 数据周报：每周一早 9 点推送上周数据摘要 + 数据洞察 ----------
-function ymdOffset(offsetDays) {
-	return ymdOf(new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000));
-}
-
+// ---------- 数据异常提醒：每天上午 10 点对比昨日阅读增量与近 7 天日均 ----------
 function formatReportNumber(value) {
 	const n = Number(value) || 0;
 	if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '万';
 	return String(n);
 }
 
-async function weeklyNovelReport() {
-	try {
-		const message = require('../bin/message.js');
-		const s1 = ymdOffset(-1); // 昨日快照（上周最后一天）
-		const s8 = ymdOffset(-8); // 上周起点前一日
-		const s15 = ymdOffset(-15); // 上上周起点前一日
-
-		const rows = await query(
-			`SELECT n.novel_id, n.name, n.author_id,
-				s1.clicks c1, s1.nices n1, s1.likes l1, s1.comments m1, s1.tippings t1,
-				s8.clicks c8, s8.nices n8, s8.likes l8, s8.comments m8, s8.tippings t8,
-				s15.clicks c15, s15.nices n15, s15.likes l15, s15.comments m15, s15.tippings t15
-			 FROM novels n
-			 LEFT JOIN novel_statistics s1 ON s1.novel_id = n.novel_id AND s1.statistic_date = ?
-			 LEFT JOIN novel_statistics s8 ON s8.novel_id = n.novel_id AND s8.statistic_date = ?
-			 LEFT JOIN novel_statistics s15 ON s15.novel_id = n.novel_id AND s15.statistic_date = ?
-			 WHERE n.deleted = 0 AND n.is_personal = 0`,
-			[s1 + ' 00:00:00', s8 + ' 00:00:00', s15 + ' 00:00:00'],
-		);
-
-		// 每日点击序列（用于找最佳单日）
-		const dailyRows = await query(
-			`SELECT novel_id, statistic_date, clicks FROM novel_statistics
-			 WHERE statistic_date >= ? AND statistic_date <= ?
-			 ORDER BY statistic_date ASC`,
-			[s8 + ' 00:00:00', s1 + ' 00:00:00'],
-		);
-		const dailyByNovel = new Map();
-		for (const r of dailyRows) {
-			if (!dailyByNovel.has(r.novel_id)) dailyByNovel.set(r.novel_id, []);
-			dailyByNovel.get(r.novel_id).push(r);
-		}
-
-		// 上周更新事件（用于洞察「更新带动增长」）
-		const updateRows = await query(
-			`SELECT novel_id, DATE(time) d FROM novel_updates
-			 WHERE time >= ? AND time <= ?`,
-			[s8 + ' 00:00:00', s1 + ' 23:59:59'],
-		);
-		const updatesByNovel = new Map();
-		for (const r of updateRows) {
-			if (!updatesByNovel.has(r.novel_id)) updatesByNovel.set(r.novel_id, []);
-			updatesByNovel.get(r.novel_id).push(String(r.d).slice(5));
-		}
-
-		const powerDelta = (a, b) =>
-			(Number(a.c1) - Number(a.c8)) * 8 +
-			(Number(a.n1) - Number(a.n8)) * 12 +
-			(Number(a.l1) - Number(a.l8)) * 200 +
-			(Number(a.m1) - Number(a.m8)) * 20 +
-			(Number(a.t1) - Number(a.t8)) * 10;
-
-		let sent = 0;
-		for (const r of rows) {
-			if (!r.author_id) continue;
-			const inc = {
-				clicks: Math.max(0, (Number(r.c1) || 0) - (Number(r.c8) || 0)),
-				nices: Math.max(0, (Number(r.n1) || 0) - (Number(r.n8) || 0)),
-				likes: Math.max(0, (Number(r.l1) || 0) - (Number(r.l8) || 0)),
-				comments: Math.max(0, (Number(r.m1) || 0) - (Number(r.m8) || 0)),
-				tippings: Math.max(0, (Number(r.t1) || 0) - (Number(r.t8) || 0)),
-			};
-			const totalInc = inc.clicks + inc.nices + inc.likes + inc.comments + inc.tippings;
-			if (totalInc <= 0) continue;
-
-			// 本周内已发过则跳过（防重跑）
-			const sentBefore = await query(
-				`SELECT * FROM \`log\` WHERE operation = 'WEEKLY_REPORT' AND content = ?
-				 AND unix_timestamp(CURRENT_TIMESTAMP()) - unix_timestamp(\`time\`) < 518400`,
-				[String(r.novel_id)],
-			);
-			if (sentBefore.length > 0) continue;
-
-			// 最佳单日（按阅读增量）
-			let bestDay = '';
-			let bestInc = 0;
-			const seq = dailyByNovel.get(r.novel_id) || [];
-			for (let i = 0; i < seq.length; i++) {
-				const prev = i > 0 ? Number(seq[i - 1].clicks) || 0 : Number(r.c8) || 0;
-				const diff = (Number(seq[i].clicks) || 0) - prev;
-				if (diff > bestInc) {
-					bestInc = diff;
-					bestDay = String(seq[i].statistic_date).slice(5);
-				}
-			}
-
-			// 环比（按原木力口径的周增量对比）
-			const thisWeek = powerDelta(r);
-			const lastWeek =
-				(Number(r.c8) - Number(r.c15)) * 8 +
-				(Number(r.n8) - Number(r.n15)) * 12 +
-				(Number(r.l8) - Number(r.l15)) * 200 +
-				(Number(r.m8) - Number(r.m15)) * 20 +
-				(Number(r.t8) - Number(r.t15)) * 10;
-			let wowText = '';
-			if (lastWeek > 0) {
-				const pct = Math.round(((thisWeek - lastWeek) / lastWeek) * 100);
-				wowText = pct >= 0 ? `较上周上升 ${pct}%` : `较上周下降 ${Math.abs(pct)}%`;
-			} else if (thisWeek > 0) {
-				wowText = '较上周从零起步';
-			}
-
-			// 洞察（基于真实数据生成，不依赖外部服务）
-			const updateDays = updatesByNovel.get(r.novel_id) || [];
-			let insight = '';
-			let updatedNearBest = false;
-			if (bestDay) {
-				const bd = new Date(ymdOf(new Date()).slice(0, 4) + '-' + bestDay + 'T00:00:00');
-				bd.setDate(bd.getDate() - 1);
-				const prevBest = (bd.getMonth() > 8 ? bd.getMonth() + 1 : '0' + (bd.getMonth() + 1)) + '-' + (bd.getDate() > 9 ? bd.getDate() : '0' + bd.getDate());
-				updatedNearBest = updateDays.some((d) => d === bestDay || d === prevBest);
-			}
-			if (bestDay && updatedNearBest) {
-				insight = '更新当天阅读增长明显，建议保持当前更新节奏。';
-			} else {
-				const relGains = [
-					{ name: '收藏', v: inc.likes / 200 },
-					{ name: '点赞', v: inc.nices / 12 },
-					{ name: '评论', v: inc.comments / 20 },
-					{ name: '打赏', v: inc.tippings / 10 },
-				].sort((a, b) => b.v - a.v);
-				const top = relGains[0];
-				if (top && top.v > 0) {
-					insight = `本周${top.name}贡献最大，可以多引导读者${top.name === '收藏' ? '加入书架' : top.name === '点赞' ? '点赞' : top.name === '评论' ? '参与讨论' : '支持作品'}。`;
-				} else if (thisWeek < lastWeek) {
-					insight = '本周数据有所回落，恢复更新频率通常会带来回升。';
-				} else {
-					insight = '数据稳中有升，继续保持。';
-				}
-			}
-
-			let content =
-				`《${r.name}》上周数据：阅读 +${formatReportNumber(inc.clicks)}，收藏 +${formatReportNumber(inc.likes)}，` +
-				`点赞 +${formatReportNumber(inc.nices)}，评论 +${formatReportNumber(inc.comments)}，打赏 +${formatReportNumber(inc.tippings)}`;
-			if (wowText) content += `，${wowText}`;
-			if (bestDay) content += `。最佳单日 ${bestDay.replace('-', '月')}日（阅读 +${formatReportNumber(bestInc)}）`;
-			content += `。${insight}点击查看完整数据。`;
-
-			await message.sendMsg(
-				-1,
-				r.author_id,
-				content,
-				'writers/novel_statistics?id=' + r.novel_id,
-				'notification',
-				true,
-			);
-			await query(
-				'INSERT INTO log(operation,user_id,req_ip,content) VALUES(?,?,?,?)',
-				['WEEKLY_REPORT', r.author_id, '0', String(r.novel_id)],
-			);
-			sent++;
-		}
-		console.log('[weeklyNovelReport] sent:', sent);
-	} catch (e) {
-		console.log('[weeklyNovelReport] error:', e);
-	}
-}
-
-// 每周一早 9 点推送数据周报
-schedule.scheduleJob('0 9 * * 1', weeklyNovelReport);
-
-// ---------- 数据异常提醒：每天上午 10 点对比昨日阅读增量与近 7 天日均 ----------
 async function novelAnomalyAlert() {
 	try {
 		const message = require('../bin/message.js');
@@ -1222,7 +1057,12 @@ router.post('/set_author_goal', auth, async function (req, res) {
 router.get('/export_novel_statistics', auth, async function (req, res) {
 	try {
 		const user = req.user[0];
-		const novelId = req.query.novel_id;
+		const novelId = Number(req.query.novel_id);
+		const downloadMode = req.query.download_mode;
+		if (typeof req.query.novel_id !== 'string' || !Number.isSafeInteger(novelId) || novelId <= 0 ||
+			(downloadMode !== undefined && downloadMode !== 'url')) {
+			return res.status(400).json({ msg: '导出参数无效' });
+		}
 		const days = clampDaysParam(req.query.days, 30, 365);
 		const novel = await query(
 			'SELECT author_id, name FROM novels WHERE novel_id = ? AND deleted = 0',
@@ -1268,7 +1108,14 @@ router.get('/export_novel_statistics', auth, async function (req, res) {
 			);
 		}
 		const csv = '\uFEFF' + lines.join('\n');
-		res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+		const contentType = 'text/csv; charset=utf-8';
+		res.setHeader('Cache-Control', 'private, no-store');
+		if (downloadMode === 'url') {
+			const { downloads } = require('../bin/novelExportDownloads');
+			const filename = `novel_${novelId}_stats_${days}d.csv`;
+			return res.json(downloads.put(Buffer.from(csv, 'utf8'), filename, contentType));
+		}
+		res.setHeader('Content-Type', contentType);
 		res.setHeader(
 			'Content-Disposition',
 			`attachment; filename="novel_${novelId}_stats_${ymdOf(new Date())}.csv"`,
@@ -1276,7 +1123,8 @@ router.get('/export_novel_statistics', auth, async function (req, res) {
 		res.end(csv);
 	} catch (e) {
 		console.log(e);
-		res.json(400, { msg: 'bad request' });
+		if (e.statusCode === 503) return res.status(503).json({ msg: e.message });
+		res.status(400).json({ msg: 'bad request' });
 	}
 });
 

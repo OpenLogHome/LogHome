@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm')
 const babel=require('@babel/core'),compiler=require('vue-template-compiler/build.js')
 const root=path.resolve(__dirname,'..'),cache=new Map(),storage=new Map(),uploads=[]
-let httpGet=async()=>({data:[]}),upload=async()=>({ok:true,json:async()=>({data:{resource_id:123}})})
+let httpGet=async()=>({data:[]}),httpPost=async()=>({data:{}}),upload=async()=>({ok:true,json:async()=>({data:{resource_id:123}})})
 const domListeners=new Map(),head=new Set(),body=new Set();let focusRestored=0,container
 function node(){return {events:new Map(),addEventListener(name,fn){this.events.set(name,[...(this.events.get(name)||[]),fn])},focus(){}}}
 const document={activeElement:{isConnected:true,focus(){focusRestored++}},head:{appendChild:x=>head.add(x),removeChild:x=>assert.equal(head.delete(x),true)},body:{appendChild:x=>body.add(x),removeChild:x=>assert.equal(body.delete(x),true)},addEventListener:(name,fn)=>domListeners.set(name,fn),removeEventListener:(name,fn)=>{if(domListeners.get(name)===fn)domListeners.delete(name)},createElement(tag){if(tag==='style')return{};const elements=new Map();container={querySelector:selector=>{if(!elements.has(selector))elements.set(selector,node());return elements.get(selector)}};return container}}
@@ -17,7 +17,7 @@ function load(file){
   exports,console,document,process:{env:{baseUrl:'https://test.invalid'}},URLSearchParams,Date,
   localStorage:{getItem:k=>storage.get(k)||null},window:{localStorage:{getItem:k=>storage.get(k)||null}},
   FormData:class{append(name,value){this[name]=value}},fetch:(url,options)=>{uploads.push(options.body.file);return upload(url,options)},
-  require(spec){if(spec==='vue')return Vue;if(spec==='axios')return{get:(...args)=>httpGet(...args)};if(spec.endsWith('.vue'))return{};let target=spec.startsWith('~/')?spec.slice(2):path.posix.join(path.posix.dirname(file),spec);if(!/\.(js|json)$/.test(target))target+='.js';return load(target)}
+  require(spec){if(spec==='vue')return Vue;if(spec==='axios')return{get:(...args)=>httpGet(...args),post:(...args)=>httpPost(...args)};if(spec.endsWith('.vue'))return{};let target=spec.startsWith('~/')?spec.slice(2):path.posix.join(path.posix.dirname(file),spec);if(!/\.(js|json)$/.test(target))target+='.js';return load(target)}
  },{filename:file});cache.set(file,exports);return exports
 }
 function instance(file,props={}){const definition=load(file).default,ctx={$emit(){},$message:{info(){},error(){}},...props};Object.assign(ctx,definition.data?definition.data():{});for(const[name,fn]of Object.entries(definition.methods||{}))ctx[name]=fn.bind(ctx);for(const[name,fn]of Object.entries(definition.computed||{}))Object.defineProperty(ctx,name,{get:()=>fn.call(ctx)});return ctx}
@@ -61,5 +61,20 @@ async function main(){
  button.events.get('click')[0]();container.closePreview();assert.equal(body.size,0);assert.equal(head.size,0);assert.equal(domListeners.size,0);assert.equal(focusRestored,1)
  Vue.prototype.$preview(['/default-avatar.png'],99);assert.equal(container.querySelector('.image-preview-img').src,'/default-avatar.png');domListeners.get('keydown')({key:'Escape'});assert.equal(body.size,0);assert.equal(domListeners.size,0)
  console.log('PASS preview assigns URLs as DOM properties, single idempotent close, Escape cleanup, bounded index and focus restoration')
+
+ let publishedPayload
+ storage.set('token',JSON.stringify({tk:'test-account',id:9}))
+ httpPost=async(_url,postBody)=>{
+  publishedPayload=postBody
+  return{data:{essay_comment_id:99,article_id:postBody.article_id,article_title:'第46章',cento:{article_cento_id:50,article_id:postBody.article_id,paragraph_id:postBody.paragraph_id,paragraph:'段落引文'},replies:[]}}
+ }
+ const published=await api.publishMangaComment('https://test.invalid',{novelId:7,articleId:3,paragraphId:2,content:'hello'})
+ assert.equal(publishedPayload.paragraph_id,2);assert.equal(publishedPayload.article_id,3)
+ assert.equal(published.paragraphId,2);assert.equal(published.excerpt,'段落引文');assert.equal(published.articleTitle,'第46章');assert.equal(published.paragraphLost,false)
+ httpGet=async()=>({data:[{essay_comment_id:200,article_id:3,article_title:'第46章',cento:{article_cento_id:51,article_id:3,paragraph_id:-1,paragraph:'被删改段落快照'},replies:[]}]})
+ const unanchoredList=await api.fetchMangaComments('https://test.invalid',{novelId:7,articleId:3})
+ assert.equal(unanchoredList[0].excerpt,'被删改段落快照');assert.equal(unanchoredList[0].paragraphLost,true)
+ load('components/manga/MangaCommentItem.vue')
+ console.log('PASS publishMangaComment and unanchored comment view-model map paragraphLost and preserve snapshot excerpt')
 }
 main().catch(error=>{console.error(error);process.exitCode=1})

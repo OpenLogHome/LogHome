@@ -1,6 +1,6 @@
 import {socialMessageTarget} from "./social-links"
 export const READING_BOARDS = [
-  { key: 'update', label: '更新榜', description: '近 7 天更新的作品，按更新时间排序' },
+  { key: 'update', label: '更新榜', description: '近 90 天更新的作品，按更新时间排序' },
   { key: 'logpower', label: '原木力榜', description: '根据阅读与互动贡献计算的原木力排行' },
   { key: 'complete', label: '完结榜', description: '已完结作品，按最近更新时间排序' },
   { key: 'new', label: '新作榜', description: '近三个月上线的作品，按原木力排序' }

@@ -36,6 +36,8 @@ import zhApps from './messages/zh-CN.apps.json'
 import enApps from './messages/en.apps.json'
 import zhManage from './messages/zh-CN.manage.json'
 import enManage from './messages/en.manage.json'
+import zhOffline from './messages/zh-CN.offline.json'
+import enOffline from './messages/en.offline.json'
 import { resolveEffectiveLanguage, DEFAULT_LANG } from './resolve.js'
 
 Vue.use(VueI18n)
@@ -77,8 +79,8 @@ const i18n = new VueI18n({
 	fallbackLocale: DEFAULT_LANG,
 	silentTranslationWarn: true,
 	messages: {
-		'zh-CN': mergeMessages([zhCore, zhAuth, zhSettings, zhRedstone, zhMe, zhCommunity, zhTitles, zhReader, zhManga, zhWriter, zhMembership, zhStore, zhPayments, zhTree, zhWorld, zhLibrary, zhApps, zhManage]),
-		en: mergeMessages([enCore, enAuth, enSettings, enRedstone, enMe, enCommunity, enTitles, enReader, enManga, enWriter, enMembership, enStore, enPayments, enTree, enWorld, enLibrary, enApps, enManage])
+		'zh-CN': mergeMessages([zhCore, zhAuth, zhSettings, zhRedstone, zhMe, zhCommunity, zhTitles, zhReader, zhManga, zhWriter, zhMembership, zhStore, zhPayments, zhTree, zhWorld, zhLibrary, zhApps, zhManage, zhOffline]),
+		en: mergeMessages([enCore, enAuth, enSettings, enRedstone, enMe, enCommunity, enTitles, enReader, enManga, enWriter, enMembership, enStore, enPayments, enTree, enWorld, enLibrary, enApps, enManage, enOffline])
 	}
 })
 

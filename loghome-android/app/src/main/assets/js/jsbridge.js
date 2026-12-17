@@ -72,6 +72,9 @@ window.jsBridge = {
     setStatusBarStyle(backgroundColor) {
         return this.setSystemUIStyle(backgroundColor);
     },
+    getNetworkState() {
+        return window.flutter_inappwebview.callHandler('getNetworkState');
+    },
     getBatteryLevel() {
         return new Promise((resolve, reject) => {
             window.flutter_inappwebview.callHandler('getBatteryLevel')

@@ -26,6 +26,7 @@ function fixture(options = {}) {
 				return sql.includes('FROM novels n JOIN users') ? [novel] : articles;
 			} };
 			if (name === '../bin/auth.js') return (req, res, next) => next();
+			if (name === '../bin/membership.js') return { getCurrentSubscription: async () => ({ id: 1 }) };
 			if (name === '../bin/novelCollaboration.js') return {
 				normalizeUser: rows => rows[0],
 				getNovelAccess: async userId => options.missing ? null : { access_role: userId === 7 ? 'owner' : 'collaborator' },

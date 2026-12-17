@@ -2,7 +2,7 @@
   "name": "loghome-log-arena",
   "version": "0.1.0",
   "private": true,
-  "miniapp": {"port": 8789, "basePath": "/log-arena", "healthPath": "/api/config"},
+  "miniapp": {"port": 8791, "basePath": "/log-arena", "healthPath": "/api/config"},
   "scripts": {
     "build": "node scripts/build.cjs",
     "start": "node --env-file-if-exists=.env server/index.cjs",

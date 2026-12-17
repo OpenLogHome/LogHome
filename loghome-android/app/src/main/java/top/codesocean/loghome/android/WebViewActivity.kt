@@ -16,6 +16,9 @@ import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -23,6 +26,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.webkit.ConsoleMessage
@@ -53,6 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import okhttp3.OkHttpClient
@@ -69,7 +74,6 @@ import top.codesocean.loghome.android.i18n.AppLanguage
 import top.codesocean.loghome.android.logistics.StoreLogisticsService
 import top.codesocean.loghome.android.ui.SystemUiHelper
 import top.codesocean.loghome.android.ui.WebViewBottomInsets
-import top.codesocean.loghome.android.ui.SplashImageLoader
 import top.codesocean.loghome.android.web.InjectedHtmlWebViewClient
 import top.codesocean.loghome.android.web.ImageUploadPreparation
 import top.codesocean.loghome.android.web.InjectedScriptBuilder
@@ -78,6 +82,7 @@ import top.codesocean.loghome.android.web.WebViewImageSaver
 import top.codesocean.loghome.android.web.WebViewBridgeInterface
 import top.codesocean.loghome.android.web.WebViewFontCache
 import java.io.File
+import java.net.URI
 import kotlin.coroutines.resume
 
 class WebViewActivity : AppCompatActivity() {
@@ -90,7 +95,8 @@ class WebViewActivity : AppCompatActivity() {
     private var initialRouteUrl: String = ""
     private var suppressLoadingOverlay = false
     private var useWarmWebView = false
-    private var awaitingInitialPageReveal = false
+    private var routeRevealJob: Job? = null
+    private var waitingForReloadCommit = false
     private var initialBackgroundColor: Int = Color.WHITE
     private var themeBackgroundColor: Int = Color.WHITE
     private var currentSystemBarColor: Int = Color.WHITE
@@ -332,11 +338,8 @@ class WebViewActivity : AppCompatActivity() {
         setupRetry()
         setupNativeAudiobookPlayer()
         setupWebView()
-        configureInitialLoadingOverlay()
+        showLoadingOverlay()
         prepareRouteTransitionVisuals()
-        if (!suppressLoadingOverlay) {
-            loadSplashOverlayImage()
-        }
         ensureNotificationPermission()
         bindAudioService()
         applySystemBarStyle(initialBackgroundColor)
@@ -348,16 +351,49 @@ class WebViewActivity : AppCompatActivity() {
 
         binding.root.post {
             lifecycleScope.launch {
-                if (activeWebViewFromPool && initialRouteUrl.isNotBlank()) {
-                    rebuildInjectedScript()
-                    loadLocalContent()
-                    scheduleNativeWebViewWarmup(300L)
-                    return@launch
-                }
                 rebuildInjectedScript()
                 loadLocalContent()
             }
         }
+    }
+
+    private val connectivityManager by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var networkCallbackRegistered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = dispatchNetworkState()
+        override fun onLost(network: Network) = dispatchNetworkState()
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = dispatchNetworkState()
+    }
+
+    private fun networkState(): JSONObject {
+        val capabilities = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
+        return JSONObject().put("online", capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
+    }
+
+    private fun dispatchNetworkState() {
+        runOnUiThread {
+            if (!networkCallbackRegistered || !::activeWebView.isInitialized || isDestroyed) return@runOnUiThread
+            val state = networkState()
+            activeWebView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('loghomeNetworkChange',{detail:$state}));",
+                null,
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        networkCallbackRegistered = runCatching {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+        }.isSuccess
+    }
+
+    override fun onStop() {
+        if (networkCallbackRegistered) {
+            networkCallbackRegistered = false
+            connectivityManager.unregisterNetworkCallback(networkCallback)
+        }
+        super.onStop()
     }
 
     override fun onResume() {
@@ -365,6 +401,7 @@ class WebViewActivity : AppCompatActivity() {
         fadeOutTransitionDimOverlay()
         ViewCompat.requestApplyInsets(binding.root)
         syncWebSafeAreaInsets()
+        dispatchNetworkState()
     }
 
     override fun onDestroy() {
@@ -585,12 +622,6 @@ class WebViewActivity : AppCompatActivity() {
                             syncWebSafeAreaInsets()
                         }
                         if (suppressLoadingOverlay) {
-                            binding.errorContainer.isVisible = false
-                            if (!loading && awaitingInitialPageReveal) {
-                                awaitingInitialPageReveal = false
-                                revealWebViewContent()
-                                scheduleNativeWebViewWarmup(150L)
-                            }
                             return@post
                         }
                         if (loading) {
@@ -612,6 +643,7 @@ class WebViewActivity : AppCompatActivity() {
                 onMissingLocalResource = {
                     binding.root.post { verifyLocalResourcePath(showMessage = true) }
                 },
+                onPageCommit = { waitingForReloadCommit = false },
             )
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
@@ -804,31 +836,6 @@ class WebViewActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadSplashOverlayImage() {
-        lifecycleScope.launch {
-            val bitmap = SplashImageLoader.decode(this@WebViewActivity)
-            if (!isFinishing && !isDestroyed && bitmap != null) {
-                binding.loadingSplashImage.setImageBitmap(bitmap)
-            }
-        }
-    }
-
-    private fun configureInitialLoadingOverlay() {
-        if (suppressLoadingOverlay) {
-            binding.loadingContainer.animate().cancel()
-            activeWebView.animate().cancel()
-            binding.loadingSplashImage.isVisible = false
-            binding.loadingContainer.isVisible = true
-            binding.loadingContainer.alpha = 1f
-            activeWebView.alpha = 0f
-            return
-        }
-
-        binding.loadingContainer.isVisible = true
-        binding.loadingContainer.alpha = 1f
-        activeWebView.alpha = 0f
-    }
-
     private fun prepareRouteTransitionVisuals() {
         if (shouldUseWarmWebView()) {
             showTransitionEdgeShadow(fadeOut = true)
@@ -888,9 +895,10 @@ class WebViewActivity : AppCompatActivity() {
     private fun setupRetry() {
         binding.retryButton.setOnClickListener {
             lifecycleScope.launch {
+                showLoadingOverlay()
                 binding.errorContainer.isVisible = false
                 rebuildInjectedScript()
-                loadLocalContent()
+                loadLocalContent(retry = true)
             }
         }
     }
@@ -902,6 +910,12 @@ class WebViewActivity : AppCompatActivity() {
                 override fun handleOnBackPressed() {
                     if (binding.nativeAudiobookPlayer.isVisible) {
                         binding.nativeAudiobookPlayer.hidePlayer()
+                        return
+                    }
+                    if (suppressLoadingOverlay &&
+                        (binding.loadingContainer.isVisible || binding.errorContainer.isVisible)
+                    ) {
+                        handleNativeBackFallback()
                         return
                     }
                     if (nativeBackDispatching) {
@@ -988,32 +1002,28 @@ class WebViewActivity : AppCompatActivity() {
         )
     }
 
-    private suspend fun loadLocalContent() {
+    private fun loadLocalContent(retry: Boolean = false) {
         if (!verifyLocalResourcePath(showMessage = false)) {
             return
         }
 
-        if (suppressLoadingOverlay) {
-            awaitingInitialPageReveal = true
-            binding.loadingSplashImage.isVisible = false
-            binding.loadingContainer.setBackgroundColor(initialBackgroundColor)
-            binding.loadingContainer.isVisible = true
-            binding.loadingContainer.alpha = 1f
-            activeWebView.alpha = 0f
-        } else {
-            showLoadingOverlay()
-        }
+        showLoadingOverlay()
         binding.errorContainer.isVisible = false
         val targetUrl = resolveEntryUrl(localPath, initialRouteUrl)
-        if (activeWebViewFromPool && initialRouteUrl.isNotBlank()) {
-            routeWarmWebView(targetUrl)
-            scheduleWarmRouteRevealFallback()
-        } else {
-            activeWebView.loadUrl(targetUrl)
+        waitingForReloadCommit = retry && activeWebView.url?.let { currentUrl ->
+            // File URLs may be returned with three slashes by WebView.
+            runCatching { URI(currentUrl) == URI(targetUrl) }.getOrDefault(currentUrl == targetUrl)
+        } == true
+        when {
+            waitingForReloadCommit -> activeWebView.reload()
+            activeWebViewFromPool && !retry && initialRouteUrl.isNotBlank() -> routeWarmWebView(targetUrl)
+            else -> activeWebView.loadUrl(targetUrl)
         }
         applySystemBarStyle(currentSystemBarColor)
         if (suppressLoadingOverlay) {
-            scheduleNativeWebViewWarmup(800L)
+            // Let the WebView render behind the opaque, themed overlay.
+            activeWebView.alpha = 1f
+            waitForRouteFirstFrame()
         }
     }
 
@@ -1031,14 +1041,50 @@ class WebViewActivity : AppCompatActivity() {
         syncWebSafeAreaInsets()
     }
 
-    private fun scheduleWarmRouteRevealFallback() {
-        binding.root.postDelayed({
-            if (!isFinishing && !isDestroyed && awaitingInitialPageReveal) {
-                awaitingInitialPageReveal = false
+    private fun waitForRouteFirstFrame() {
+        routeRevealJob?.cancel()
+        routeRevealJob = lifecycleScope.launch {
+            val ready = withTimeoutOrNull(ROUTE_REVEAL_TIMEOUT_MS) {
+                // A preloaded document can navigate by changing only its fragment.
+                while (waitingForReloadCommit || !isRouteContentMounted()) {
+                    delay(ROUTE_READINESS_POLL_MS)
+                }
+                awaitWebViewVisualState()
+                true
+            } == true
+            routeRevealJob = null
+            if (isFinishing || isDestroyed) {
+                return@launch
+            }
+            if (ready) {
                 revealWebViewContent()
                 scheduleNativeWebViewWarmup(150L)
+            } else {
+                activeWebView.stopLoading()
+                showError(getString(R.string.page_load_timeout))
             }
-        }, 250L)
+        }
+    }
+
+    private suspend fun isRouteContentMounted(): Boolean =
+        withTimeoutOrNull(ROUTE_READINESS_PROBE_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Boolean> { continuation ->
+                activeWebView.evaluateJavascript(ROUTE_READINESS_SCRIPT) { result ->
+                    if (continuation.isActive) {
+                        continuation.resume(result == "true")
+                    }
+                }
+            }
+        } == true
+
+    private suspend fun awaitWebViewVisualState() = suspendCancellableCoroutine<Unit> { continuation ->
+        activeWebView.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (continuation.isActive) {
+                    continuation.resume(Unit)
+                }
+            }
+        })
     }
 
     private fun scheduleNativeWebViewWarmup(delayMillis: Long) {
@@ -1115,10 +1161,15 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     private fun showError(message: String) {
+        routeRevealJob?.cancel()
+        routeRevealJob = null
         binding.loadingContainer.animate().cancel()
         activeWebView.animate().cancel()
         activeWebView.alpha = 1f
         binding.loadingContainer.isVisible = false
+        binding.errorContainer.setBackgroundColor(themeBackgroundColor)
+        val useDarkText = SystemUiHelper.shouldUseDarkIcons(themeBackgroundColor)
+        binding.errorText.setTextColor(if (useDarkText) Color.BLACK else Color.WHITE)
         binding.errorContainer.isVisible = true
         binding.errorText.text = getString(R.string.load_failed) + ": " + message
     }
@@ -1126,24 +1177,28 @@ class WebViewActivity : AppCompatActivity() {
     private fun showLoadingOverlay() {
         binding.loadingContainer.animate().cancel()
         activeWebView.animate().cancel()
+        binding.loadingContainer.setBackgroundColor(themeBackgroundColor)
+        binding.loadingArtwork.isVisible = !suppressLoadingOverlay
+        if (!suppressLoadingOverlay) {
+            binding.loadingArtwork.showForBackground(themeBackgroundColor, lifecycleScope)
+        }
         binding.loadingContainer.alpha = 1f
         binding.loadingContainer.isVisible = true
         activeWebView.alpha = 0f
+        activeWebView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
     private fun revealWebViewContent() {
         binding.loadingContainer.animate().cancel()
         activeWebView.animate().cancel()
-        activeWebView.animate()
-            .alpha(1f)
-            .setDuration(180)
-            .start()
+        activeWebView.alpha = 1f
         binding.loadingContainer.animate()
             .alpha(0f)
             .setDuration(180)
             .withEndAction {
                 binding.loadingContainer.isVisible = false
                 binding.loadingContainer.alpha = 1f
+                activeWebView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
             .start()
     }
@@ -1168,6 +1223,8 @@ class WebViewActivity : AppCompatActivity() {
 
     private suspend fun dispatchBridgeCall(name: String, args: JSONArray): Any? {
         return when (name) {
+            "getNetworkState" -> networkState()
+
             "setNavigationBarVisible" -> {
                 val visible = if (args.length() > 0) args.getBoolean(0) else true
                 setNavigationBarVisible(visible)
@@ -1506,7 +1563,6 @@ class WebViewActivity : AppCompatActivity() {
         // The WebView draws the status-bar background in edge-to-edge mode.
         window.statusBarColor = Color.TRANSPARENT
         activeWebView.setBackgroundColor(color)
-        binding.loadingContainer.setBackgroundColor(color)
         binding.errorContainer.setBackgroundColor(color)
         binding.errorText.setTextColor(if (SystemUiHelper.shouldUseDarkIcons(color)) Color.BLACK else Color.WHITE)
         if (!systemBarsVisible) {
@@ -1976,6 +2032,25 @@ class WebViewActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "WebViewActivity"
+        private const val ROUTE_REVEAL_TIMEOUT_MS = 15_000L
+        private const val ROUTE_READINESS_POLL_MS = 50L
+        private const val ROUTE_READINESS_PROBE_TIMEOUT_MS = 500L
+        private const val ROUTE_READINESS_SCRIPT = """
+            (function() {
+                if (typeof getCurrentPages !== 'function') return false;
+                const pages = getCurrentPages();
+                const page = pages[pages.length - 1];
+                if (!page || !page.route || page.route === 'pages/native/preload' ||
+                    !page.${'$'}el || !document.documentElement.contains(page.${'$'}el)) return false;
+
+                const path = location.hash.slice(1).split(/[?#]/, 1)[0] || '/';
+                const pagePath = page.${'$'}page && page.${'$'}page.path;
+                if (path !== '/' + page.route && path !== pagePath) return false;
+
+                return localStorage.getItem('themeMode') !== 'dark' ||
+                    document.documentElement.classList.contains('dark-mode');
+            })();
+        """
         const val EXTRA_LOCAL_PATH = "extra_local_path"
         const val EXTRA_ROUTE_URL = "extra_route_url"
         const val EXTRA_SUPPRESS_LOADING_OVERLAY = "extra_suppress_loading_overlay"

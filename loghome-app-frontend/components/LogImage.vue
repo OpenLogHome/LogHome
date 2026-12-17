@@ -13,7 +13,7 @@
 </template>
 
 <script>
-import { imgDB } from '../lib/db'; // 引入imgDB
+import { imgDB, offlineDB } from '../lib/db';
 
 export default {
   name: 'LogImage',
@@ -56,7 +56,9 @@ export default {
       try {
         // 将 http:// 转换为 https://
         const secureUrl = url.replace('http://', 'https://');
-        const cachedImg = await imgDB.imgs.get(secureUrl);
+        const downloaded = await offlineDB.downloadImages.get(secureUrl).catch(() => null);
+        const cachedImg = downloaded || await imgDB.imgs.get(secureUrl);
+        if (url !== this.src) return;
         this.dbDone = true;
 
         if (cachedImg) {
@@ -64,7 +66,7 @@ export default {
           this.imgBlob = cachedImg.img_blob;
           this.imageSrc = URL.createObjectURL(this.imgBlob); // 创建blob URL
           this.isLoaded = true;
-          this.updateLastAccessedTime(cachedImg);
+          if (!downloaded) this.updateLastAccessedTime(cachedImg);
           this.hasError = false
         } else {
           // 如果没有缓存，则从网络加载图片

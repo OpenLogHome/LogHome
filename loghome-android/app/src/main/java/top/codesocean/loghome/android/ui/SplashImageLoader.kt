@@ -8,7 +8,8 @@ import kotlinx.coroutines.withContext
 import top.codesocean.loghome.android.R
 
 object SplashImageLoader {
-    suspend fun decode(context: Context): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun decode(context: Context, dark: Boolean): Bitmap? = withContext(Dispatchers.IO) {
+        val resource = if (dark) R.drawable.splash_illustration else R.drawable.splash
         val metrics = context.resources.displayMetrics
         val targetWidth = metrics.widthPixels.coerceAtLeast(1)
         val targetHeight = metrics.heightPixels.coerceAtLeast(1)
@@ -16,7 +17,7 @@ object SplashImageLoader {
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
-        BitmapFactory.decodeResource(context.resources, R.drawable.splash, bounds)
+        BitmapFactory.decodeResource(context.resources, resource, bounds)
 
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = calculateInSampleSize(
@@ -25,10 +26,10 @@ object SplashImageLoader {
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
             )
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = if (dark) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         }
 
-        BitmapFactory.decodeResource(context.resources, R.drawable.splash, decodeOptions)
+        BitmapFactory.decodeResource(context.resources, resource, decodeOptions)
     }
 
     private fun calculateInSampleSize(

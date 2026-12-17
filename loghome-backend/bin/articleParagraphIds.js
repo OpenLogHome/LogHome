@@ -81,6 +81,11 @@ function inspectArticleParagraphIds(content) {
 	};
 }
 
+function hasMeaningfulParagraphText(value) {
+	const raw = Array.isArray(value) ? value.join('') : String(value == null ? '' : value);
+	return raw.replace(/[\s\u3000]+/g, '').length > 0;
+}
+
 function repairArticleParagraphIds(content, options = {}) {
 	const blocks = parseArticleContent(content);
 	if (!blocks) {
@@ -93,62 +98,57 @@ function repairArticleParagraphIds(content, options = {}) {
 
 	const shouldFillMissing = options.fillMissing !== false;
 	const inspection = inspectArticleParagraphIds(content);
-	let mutated = false;
+	let maxId = Math.max(0, Number(options.minMaxId) || 0);
+	const winnerById = new Map();
 
-	if (inspection.hasDuplicateIds) {
-		let nextId = 1;
-		const normalizedBlocks = blocks.map((block) => {
-			if (!block || typeof block !== 'object' || Array.isArray(block) || block.type !== 'text') {
-				return block;
-			}
-			const fixedBlock = {
-				...block,
-				id: nextId,
-			};
-			nextId += 1;
-			mutated = true;
-			return fixedBlock;
-		});
-
-		return {
-			content: JSON.stringify(normalizedBlocks),
-			changed: mutated,
-			...inspection,
-		};
-	}
-
-	if (!shouldFillMissing) {
-		return {
-			content,
-			changed: false,
-			...inspection,
-		};
-	}
-
-	let maxId = 0;
-	for (const block of getTextBlocks(blocks)) {
+	blocks.forEach((block, index) => {
+		if (!block || typeof block !== 'object' || Array.isArray(block) || block.type !== 'text') {
+			return;
+		}
 		const paragraphId = getEffectiveParagraphId(block);
-		if (paragraphId && paragraphId > maxId) {
+		if (!paragraphId) {
+			return;
+		}
+		if (paragraphId > maxId) {
 			maxId = paragraphId;
 		}
-	}
+		const nonEmpty = hasMeaningfulParagraphText(block.value);
+		const existing = winnerById.get(paragraphId);
+		if (!existing || (!existing.nonEmpty && nonEmpty)) {
+			winnerById.set(paragraphId, { index, nonEmpty });
+		}
+	});
 
-	const normalizedBlocks = blocks.map((block) => {
+	let mutated = false;
+	const normalizedBlocks = blocks.map((block, index) => {
 		if (!block || typeof block !== 'object' || Array.isArray(block) || block.type !== 'text') {
 			return block;
 		}
 
-		if (parsePositiveParagraphId(block.id)) {
-			return block;
-		}
-
-		const paragraphId = parsePositiveParagraphId(block.paragraph_id);
-		if (paragraphId) {
+		const effectiveId = getEffectiveParagraphId(block);
+		if (effectiveId) {
+			const winner = winnerById.get(effectiveId);
+			if (winner && winner.index === index) {
+				if (parsePositiveParagraphId(block.id) === effectiveId && block.id === effectiveId) {
+					return block;
+				}
+				mutated = true;
+				return {
+					...block,
+					id: effectiveId,
+				};
+			}
+			// Duplicate block (e.g. from paragraph split or copy-paste): allocate a new ID without shifting other paragraphs.
+			maxId += 1;
 			mutated = true;
 			return {
 				...block,
-				id: paragraphId,
+				id: maxId,
 			};
+		}
+
+		if (!shouldFillMissing) {
+			return block;
 		}
 
 		maxId += 1;
@@ -173,6 +173,7 @@ function ensureArticleParagraphIds(content) {
 module.exports = {
 	calculateContentHash,
 	ensureArticleParagraphIds,
+	getEffectiveParagraphId,
 	inspectArticleParagraphIds,
 	parsePositiveParagraphId,
 	repairArticleParagraphIds,

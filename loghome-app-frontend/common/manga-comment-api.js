@@ -1,4 +1,5 @@
 import axios from 'axios';
+export { fetchArticleCommentAmounts as fetchMangaArticleCommentAmounts } from './chapter-comment-api.js';
 
 // 漫画作品与话数在数据模型上就是 novels / articles，评论直接复用社区的书评接口，
 // 作品级评论 article_id 传 0、话评传对应的 article_id，paragraph_id 固定 -1（漫画没有划线段落）。
@@ -165,16 +166,6 @@ export async function fetchMangaCommentAmount(baseUrl, novelId, articleId) {	con
 	const response = await axios.get(`${baseUrl}/community/novel_commonts_amount`, { params });
 	const row = (response.data || [])[0] || {};
 	return Number(row['COUNT(*)']) || 0;
-}
-
-// 目录角标用：一次取回各话评论数，返回 { [article_id]: amount }
-export async function fetchMangaArticleCommentAmounts(baseUrl, novelId) {
-	const response = await axios.get(`${baseUrl}/community/novel_articles_comment_amounts`, {
-		params: { id: novelId },
-	});
-	const amounts = {};
-	for (const row of response.data || []) amounts[row.article_id] = Number(row.amount) || 0;
-	return amounts;
 }
 
 export async function publishMangaComment(baseUrl, options) {

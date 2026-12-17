@@ -52,21 +52,22 @@ export default {
 			return this.isDarkMode ? './static/about_bg-night.png' : './static/about_bg.jpg'
 		}
 	},
+	// #ifndef H5
 	watch: {
 		isDarkMode() { this.$nextTick(this.updateAboutNavigation) }
 	},
 	onShow() { this.updateAboutNavigation() },
 	onReady() { this.updateAboutNavigation() },
-	onLoad() {
-
-	},
+	// #endif
 	methods: {
+		// #ifndef H5
 		updateAboutNavigation() {
 			uni.setNavigationBarColor({
 				frontColor: this.isDarkMode ? '#ffffff' : '#000000',
 				backgroundColor: this.isDarkMode ? '#171e19' : '#fcf4e1'
 			})
 		},
+		// #endif
 		gotoUpdateIntro() {
 			uni.navigateTo({
 				url: "../static/updateIntro"

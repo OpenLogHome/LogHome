@@ -331,6 +331,11 @@ function getEffectiveStorageBlockId(block) {
   );
 }
 
+function hasMeaningfulBlockText(value) {
+  const raw = Array.isArray(value) ? value.join("") : String(value == null ? "" : value);
+  return raw.replace(/[\s\u3000]+/g, "").length > 0;
+}
+
 function repairLegacyBlockIdsForStorage(blocks) {
   if (!Array.isArray(blocks)) {
     return {
@@ -346,80 +351,52 @@ function repairLegacyBlockIdsForStorage(blocks) {
     };
   }
 
-  const idCounts = new Map();
-  blocks.forEach((block) => {
-    if (!isTextStorageBlock(block)) {
-      return;
-    }
-
-    const blockId = getEffectiveStorageBlockId(block);
-    if (blockId) {
-      idCounts.set(blockId, (idCounts.get(blockId) || 0) + 1);
-    }
-  });
-
-  const hasDuplicateIds = Array.from(idCounts.values()).some(
-    (count) => count > 1
-  );
-  if (hasDuplicateIds) {
-    let nextId = 1;
-    return {
-      changed: true,
-      blocks: blocks.map((block) => {
-        if (!isTextStorageBlock(block)) {
-          return block;
-        }
-
-        const fixedBlock = {
-          ...block,
-          id: nextId,
-        };
-        nextId += 1;
-        return fixedBlock;
-      }),
-    };
-  }
-
+  // Preserve existing anchors instead of renumbering the whole chapter on split/copy.
+  // When splitting at the start of an indented paragraph (["", "　　正文"]), keep the ID on the non-empty block.
   let maxId = 0;
-  blocks.forEach((block) => {
+  const winnerById = new Map();
+  blocks.forEach((block, index) => {
     if (!isTextStorageBlock(block)) {
       return;
     }
 
     const blockId = getEffectiveStorageBlockId(block);
-    if (blockId && blockId > maxId) {
+    if (!blockId) {
+      return;
+    }
+    if (blockId > maxId) {
       maxId = blockId;
+    }
+    const nonEmpty = hasMeaningfulBlockText(block.value);
+    const existing = winnerById.get(blockId);
+    if (!existing || (!existing.nonEmpty && nonEmpty)) {
+      winnerById.set(blockId, { index, nonEmpty });
     }
   });
 
   let changed = false;
-  const repairedBlocks = blocks.map((block) => {
+  const repairedBlocks = blocks.map((block, index) => {
     if (!isTextStorageBlock(block)) {
       return block;
     }
 
-    const blockId = parsePositiveBlockId(block.id);
-    if (blockId) {
+    const effectiveId = getEffectiveStorageBlockId(block);
+    let targetId;
+    if (effectiveId && winnerById.get(effectiveId).index === index) {
+      targetId = effectiveId;
+    } else {
+      maxId += 1;
+      targetId = maxId;
+    }
+
+    if (block.id === targetId) {
       return block;
     }
 
-    const fallbackId =
-      parsePositiveBlockId(block.paragraph_id) ||
-      parsePositiveBlockId(block.legacyId) ||
-      parsePositiveBlockId(block.legacy_id);
-    if (fallbackId) {
-      changed = true;
-      return {
-        ...block,
-        id: fallbackId,
-      };
-    }
-
-    maxId += 1;
     changed = true;
     return {
       ...block,
-      id: maxId,
+      id: targetId,
     };
   });
 

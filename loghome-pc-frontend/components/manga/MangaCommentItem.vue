@@ -9,7 +9,7 @@
           <span class="comment-time">{{ comment.time }}</span>
         </div>
         <p v-if="isFolded" class="folded-comment">{{ $t('该评论已被收起') }}</p>
-        <div class="comment-excerpt" v-if="!isFolded && comment.excerpt">「{{ comment.excerpt }}」</div>
+        <div class="comment-excerpt" v-if="!isFolded && comment.excerpt"><span>「{{ comment.excerpt }}」</span><span v-if="comment.paragraphLost" class="comment-excerpt-modified">{{ $t('原段落已修改') }}</span></div>
         <div v-if="!isFolded" class="comment-text">{{ comment.content }}</div>
         <div class="comment-images" v-if="!isFolded && comment.images && comment.images.length">
           <div v-for="(img, i) in comment.images" :key="i" class="image-entry"><button class="image-button" :aria-label="$t('查看配图 {p0}', { p0: i + 1 })" @click="preview(comment.images, i)"><img :src="img" class="comment-image" :alt="$t('评论配图')" loading="lazy"></button><button class="image-save" :disabled="!!savingSticker[img]" @click="saveSticker(img)">{{ savingSticker[img] ? $t('收藏中…') : $t('收藏为表情包') }}</button></div>
@@ -99,7 +99,8 @@ export default {
 .image-button { border: 0; padding: 0; background: transparent; cursor: pointer; border-radius: 6px; }.image-button img { display: block; }.image-button:focus-visible { outline: 2px solid #947358; outline-offset: 3px; }
 .author-badge { font-size: 11px; color: #c14a16; background: #fff1e8; border-radius: 8px; padding: 1px 8px; }
 .comment-time { font-size: 12px; color: #aaa; }
-.comment-excerpt { margin-top: 6px; padding: 6px 10px; background: #f7f3ef; border-left: 3px solid #d8c9bd; color: #888; font-size: 13px; border-radius: 0 6px 6px 0; }
+.comment-excerpt { margin-top: 6px; padding: 6px 10px; background: #f7f3ef; border-left: 3px solid #d8c9bd; color: #888; font-size: 13px; border-radius: 0 6px 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.comment-excerpt-modified { margin-left: auto; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid #dfd3c8; color: #9a897a; }
 .comment-text { margin-top: 6px; color: #444; line-height: 1.7; font-size: 14px; white-space: pre-line; word-break: break-word; }
 .comment-images { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .comment-image { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; cursor: pointer; }

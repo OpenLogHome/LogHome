@@ -10,6 +10,8 @@
 
 <script>
 	import axios from 'axios'
+	import { isOffline, isConnectivityError } from '../../lib/connectivity.js'
+	import { getReaderArticle } from '../../lib/offlineReader.js'
 	export default {
 		data() {
 			return {
@@ -20,13 +22,26 @@
 				novelId: 0
 			}
 		},
-		onShow() {
+		async onShow() {
 			uni.showLoading({
 				title: this.$t('common.loading')
 			});
 			let _this = this;
 			console.log(this.articleId)
 			if (this.articleId) {
+				const tryLocal = async () => {
+					const article = await getReaderArticle(this.$baseUrl, this.articleId, { localOnly: true }).catch(() => null);
+					if (!article) {
+						this.lostArticle = true;
+						return;
+					}
+					uni.redirectTo({ url: './article_rich?noneAnimation=1&local=1&id=' + article.article_id });
+				};
+				if (isOffline()) {
+					await tryLocal();
+					uni.hideLoading();
+					return;
+				}
 				axios.get(this.$baseUrl + '/articles/get_article_info?id=' + this.articleId).then((res) => {
 					let article = res.data[0];
 					let waitTime = this.isDirectJump ? 0 : 400;
@@ -35,8 +50,9 @@
 							url: "./article_rich?noneAnimation=1&id=" + article.article_id
 						})
 					}, waitTime);
-				}).catch(function(error) {
-					_this.lostArticle = true;
+				}).catch(async error => {
+					if (isConnectivityError(error)) await tryLocal();
+					else _this.lostArticle = true;
 				}).then(function() {
 					uni.hideLoading();
 				})

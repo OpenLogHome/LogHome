@@ -14,6 +14,7 @@
       "cannotTipOwnBook": "不能打赏自己的作品",
       "catalog": "目录",
       "chapterComments": "章节评论",
+      "chapterCommentCount": "{{count}} 条评论 | {{count}} 条评论",
       "chapterLabel": "第{{chapter}}章",
       "chapterLost": "章节走丢了...",
       "chapterLostToast": "哎呀，章节走丢了...",
@@ -130,6 +131,7 @@
       "writeReview": "写书评",
       "commentFolded": "该评论被折叠",
       "fromChapterTitle": "来自章节 {{title}}",
+      "paragraphModified": "原段落已修改",
       "viewReplies": "查看{{count}}条回复",
       "saveAsSticker": "收藏为表情包",
       "fanTotalRank": "粉丝总榜第{{rank}}名",
@@ -221,6 +223,7 @@
       "progressRestored": "已恢复上次阅读进度",
       "backToTop": "回到顶部",
       "commentInDevelopment": "评论功能开发中",
+      "paragraphModifiedOrDeleted": "原段落已被作者修改或删除",
       "themes": {
         "white": "蛙鸣白",
         "yellow": "原木黄",
@@ -295,7 +298,7 @@
       "averageLabel": "平均热度",
       "boardCycleAria": "贡献榜周期",
       "boardDesc": {
-        "update": "近7天更新的作品，按更新时间排序",
+        "update": "近 90 天更新的作品，按更新时间排序",
         "logpower": "根据阅读与互动贡献计算的原木力排行",
         "complete": "已完结作品，按最近更新时间排序",
         "new": "近三个月上线的作品，按原木力排序"

@@ -298,6 +298,7 @@ export default {
 		return {
 			novel_id: -1,
 			loading: true,
+			exportingCsv: false,
 			stats: [],
 			events: [],
 			overview: null,
@@ -682,23 +683,44 @@ export default {
 			}
 		},
 		async exportCsv(days) {
+			if (this.exportingCsv) return;
+			this.exportingCsv = true;
 			try {
-				const resp = await axios.get(
-					this.$baseUrl + '/articles/export_novel_statistics?novel_id=' + this.novel_id + '&days=' + days,
-					{ headers: this.authHeaders(), responseType: 'blob' }
-				);
-				const blob = resp.data;
-				const url = window.URL.createObjectURL(blob);
+				const bridge = window.jsBridge;
+				const isNative = Boolean(bridge && bridge.inApp);
+				const params = { novel_id: this.novel_id, days };
+				if (isNative) params.download_mode = 'url';
+				const { data } = await axios.get(this.$baseUrl + '/articles/export_novel_statistics', {
+					headers: this.authHeaders(), params, responseType: isNative ? 'json' : 'blob'
+				});
+				if (isNative) {
+					const downloadPath = data && data.download_url;
+					const apiUrl = new URL(this.$baseUrl);
+					if (typeof downloadPath !== 'string' || !/^\/essays\/download_export\/[a-f0-9]{48}$/.test(downloadPath) ||
+						!['https:', 'http:'].includes(apiUrl.protocol) || typeof bridge.openInBrowser !== 'function') {
+						throw new Error('Invalid CSV download');
+					}
+					if (await bridge.openInBrowser(new URL(downloadPath, apiUrl).href) === false) {
+						throw new Error('Browser unavailable');
+					}
+					return;
+				}
+				const url = window.URL.createObjectURL(data);
 				const a = document.createElement('a');
 				a.href = url;
 				a.download = 'novel_' + this.novel_id + '_stats_' + days + 'd.csv';
-				document.body.appendChild(a);
-				a.click();
-				document.body.removeChild(a);
-				window.URL.revokeObjectURL(url);
+				try {
+					document.body.appendChild(a);
+					a.click();
+				} finally {
+					a.remove();
+					setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+				}
 			} catch (error) {
-				console.error(error)
+				console.error(error);
 				uni.showToast({ title: this.$t('writer.work.stats.exportFailed'), icon: 'none' });
+			} finally {
+				this.exportingCsv = false;
 			}
 		},
 		powerBarHeight(value) {
@@ -1302,12 +1324,11 @@ export default {
 		}
 
 		.writing-grid {
-			display: flex;
-			flex-wrap: wrap;
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
 			gap: 20rpx;
 
 			.writing-cell {
-				width: calc(50% - 10rpx);
 				box-sizing: border-box;
 				background: var(--background-color-secondary);
 				border-radius: 12rpx;

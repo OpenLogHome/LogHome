@@ -19,6 +19,7 @@ class InjectedHtmlWebViewClient(
     private val onPageLoadingChanged: (Boolean) -> Unit,
     private val onPageError: (String) -> Unit,
     private val onMissingLocalResource: () -> Unit,
+    private val onPageCommit: () -> Unit = {},
 ) : WebViewClient() {
     private val httpClient = OkHttpClient()
 
@@ -49,6 +50,11 @@ class InjectedHtmlWebViewClient(
     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
         onPageLoadingChanged(true)
         super.onPageStarted(view, url, favicon)
+    }
+
+    override fun onPageCommitVisible(view: WebView?, url: String?) {
+        super.onPageCommitVisible(view, url)
+        onPageCommit()
     }
 
     override fun onPageFinished(view: WebView?, url: String?) {

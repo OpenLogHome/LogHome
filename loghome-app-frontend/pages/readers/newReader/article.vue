@@ -1,5 +1,9 @@
 <template>
 	<div class="readerOuter" :class="{ 'block-epoch-skin': isBlockEpochSkin }" :style="readerOuterStyle">
+		<view v-if="readerLoadError" class="offline-reader-error">
+			{{ $t('offline.chapterUnavailable') }}
+			<button v-if="novelId" size="mini" @click.stop="openChapterCatalog">{{ $t('reader.article.tableOfContents') }}</button>
+		</view>
 		<div class="tools" :class="{ opened: settingsOpened }"
 			@click.self="handleCloseTool" ref="tools">
 			<div class="settings" :class="{ opened: settingsOpened, showReaderSetting: showReaderSetting }"
@@ -419,6 +423,9 @@ import {
 	blendHexColors
 } from "../../../lib/utils.js"
 import { articleDB } from "../../../lib/db.js"
+import { isOffline } from "../../../lib/connectivity.js"
+import { localAccountId } from "../../../lib/offlineSession.js"
+import { getReaderNovel, getReaderCatalog, getReaderArticle, getLocalReadingProgress, recordReadingProgress, flushReadingProgress } from "../../../lib/offlineReader.js"
 import themesData from "./themesData.json"
 import fontSizes from "./fontSize.json"
 import fontsConfig from "./fonts.json"
@@ -463,6 +470,7 @@ const NEW_READER_THEME_MEMORY_KEY = 'pageThemeMemory:newReader'
 export default {
 	data() {
 		return {
+			readerLoadError: false,
 			isPreviewMode: false,
 			previewKey: '',
 			previewPayload: null,
@@ -545,13 +553,16 @@ export default {
 			shownParaTitleListenBtns: [],
 			readExpReporter: null,
 			readingProgressSyncTimer: null,
-			lastSyncedReadingProgressKey: "",
-			syncingReadingProgress: false,
-			pendingReadingProgressSync: false
+			savedReadingPage: 0
 		}
 	},
 	components: { bookMenu, BatteryIcon, BookComment, BookExcerpts, AudiobookPlayer, worldVocabulary, ReaderBackgroundPicker, ReaderTypeSwitch },
 	methods: {
+		openChapterCatalog() {
+			const novelId = Number(this.novelId);
+			if (novelId) uni.navigateTo({ url: '/pages/readers/allArticles?id=' + novelId });
+			else uni.navigateBack();
+		},
 		markReadActivity() {
 			if (this.readExpReporter) {
 				this.readExpReporter.markActive();
@@ -569,6 +580,7 @@ export default {
 					articleId: currentPage.articleId || this.articleId,
 					novelId: this.novelId,
 					paragraphId: paragraphIds[0],
+					local: this.localOnly,
 					previewKey: this.previewKey
 				})
 			});
@@ -589,72 +601,20 @@ export default {
 				page_idx: currentPage.idx
 			};
 		},
-		getReadingProgressSyncKey(payload) {
-			if (!payload) {
-				return "";
-			}
-			return `${payload.novel_id}|${payload.article_id}|${payload.article_chapter}|${payload.page_idx}`;
-		},
 		scheduleReadingProgressSync(delay = 800) {
 			if (this.isPreviewMode) return;
-			if (this.readingProgressSyncTimer) {
-				clearTimeout(this.readingProgressSyncTimer);
-			}
-			this.readingProgressSyncTimer = setTimeout(() => {
-				this.readingProgressSyncTimer = null;
-				if (this.syncingReadingProgress) {
-					this.pendingReadingProgressSync = true;
-					return;
-				}
-				this.syncReadingProgress();
-			}, delay);
+			clearTimeout(this.readingProgressSyncTimer);
+			this.readingProgressSyncTimer = setTimeout(() => this.syncReadingProgress(), delay);
 		},
-		async syncReadingProgress(force = false) {
-			if (this.isPreviewMode) return;
-			if (this.readingProgressSyncTimer) {
-				clearTimeout(this.readingProgressSyncTimer);
-				this.readingProgressSyncTimer = null;
-			}
-			let payload = this.getCurrentReadingProgressPayload();
-			if (!payload) {
-				return;
-			}
-			let tk = JSON.parse(window.localStorage.getItem('token'));
-			if (tk) tk = tk.tk;
-			if (!tk) {
-				return;
-			}
-			if (this.syncingReadingProgress) {
-				this.pendingReadingProgressSync = true;
-				return;
-			}
-			let progressKey = this.getReadingProgressSyncKey(payload);
-			if (!force && progressKey == this.lastSyncedReadingProgressKey) {
-				return;
-			}
-			this.syncingReadingProgress = true;
-			try {
-				await axios.post(
-					this.$baseUrl + '/library/update_reading_progress',
-					payload,
-					{
-						headers: {
-							'Content-Type': 'application/json',
-							'Authorization': 'Bearer ' + tk
-						}
-					},
-				);
-				this.lastSyncedReadingProgressKey = progressKey;
-			} catch (error) {
-				console.error("syncReadingProgress failed", error);
-			} finally {
-				this.syncingReadingProgress = false;
-				if (this.pendingReadingProgressSync) {
-					this.pendingReadingProgressSync = false;
-					this.scheduleReadingProgressSync(0);
-				}
-			}
+		async syncReadingProgress() {
+			clearTimeout(this.readingProgressSyncTimer);
+			if (this.isPreviewMode || this.readingAccountId !== localAccountId()) return;
+			const payload = this.getCurrentReadingProgressPayload();
+			if (!payload) return;
+			await recordReadingProgress(payload, this.readingAccountId).catch(() => {});
+			flushReadingProgress(this.$baseUrl);
 		},
+
 		getDefaultFonts() {
 			return JSON.parse(JSON.stringify(fontsConfig));
 		},
@@ -886,73 +846,63 @@ export default {
 				this.readerSettings.font = "default";
 			}
 		},
-		loadAllPages() {
-			return new Promise(async (resolve, reject) => {
-				uni.showLoading({
-					title: this.$t('reader.article.organizingPages')
-				});
-				this.onRendering = true;
-				// 提前存储好当前章节的阅读页数
-				let historyPage = window.localStorage.getItem("ReaderHistoryPage_" + this.novelId);
+		async loadAllPages(initialArticle = this.allArticleData[this.articleId]) {
+			if (!initialArticle) return;
+			this.onRendering = true;
+			try {
+				this.allArticles = await this.loadAllArticles();
+				this.allArticles = this.allArticles.filter(item => !['spliter', 'worldVocabulary', 'mangaStrip', 'mangaPage'].includes(item.article_type));
+				if (!this.allArticles.some(item => Number(item.article_id) === Number(initialArticle.article_id))) {
+					this.allArticles.push(initialArticle);
+					this.allArticles.sort((a, b) => a.article_chapter - b.article_chapter);
+				}
 				await this.calculateActualLineHeight();
 				await this.calculatePageWrapperOffset();
-				setTimeout(async () => {
-					this.allArticles = await this.loadAllArticles();
-					let articleData = await this.getArticleContentById(this.articleId);
-					this.allArticleData[articleData.article_id.toString()] = articleData;
-					let articlePages = await this.generateArticleRenderData(articleData);
-					this.allPages = articlePages;
-					this.currentPageIdx = 0;
-					// 开始预渲染全部的页面
-					let centerArticleIdx = 0;
-					for (centerArticleIdx = 0; centerArticleIdx <= this.allArticles.length; centerArticleIdx++) {
-						if (this.articleId == this.allArticles[centerArticleIdx].article_id) {
-							break;
-						}
-					}
-					// 由于Vue的渲染问题，前面的页面需要先完成计算，然后后面的可以慢慢计算
-					for (let i = centerArticleIdx; i >= 0; i--) {
-						if (i < centerArticleIdx) {
-							let articleData = await this.getArticleContentById(this.allArticles[i].article_id,
-								this.allArticles[i].update_time, true);
-							this.allArticleData[articleData.article_id.toString()] = articleData;
-							let articlePages = await this.generateArticleRenderData(articleData);
-							this.allPages.unshift(...articlePages);
-							for (let j = 0; j <= this.currentRenderIdx.length - 1; j++) {
-								this.currentRenderIdx[j] += articlePages.length;
-							}
-							this.currentPageIdx += articlePages.length;
-						}
-					}
-					if(this.paragraphId != -1) {
-						this.gotoParagraph(articleData.article_id, this.paragraphId);
-					}
-					let renderFlag = false;
-					for (let i = 0; i < this.allArticles.length; i++) {
-						if (i > centerArticleIdx) {
-							let articleData = await this.getArticleContentById(this.allArticles[i].article_id,
-								this.allArticles[i].update_time, true);
-							this.allArticleData[articleData.article_id.toString()] = articleData;
-							let articlePages = await this.generateArticleRenderData(articleData);
-							this.allPages.push(...articlePages);
-						}
-						if (i == centerArticleIdx || i == centerArticleIdx + 1) {
-							if (!renderFlag && this.historyMode && this.paragraphId == -1) {
-								this.currentPageIdx = Math.min(this.currentPageIdx + Number(historyPage), this.allPages.length - 1);
-								renderFlag = true;
-							}
-							this.renderNewPages();
-							this.showArticleCentos();
-							this.shownCommentsBtn = [];
-							this.shownParaTitleListenBtns = [];
-							this.scheduleCommentDisplayUpdate(80);
-							uni.hideLoading();
-						}
-					}
-					this.onRendering = false;
-					resolve();
-				})
-			})
+				await this.delay(0);
+				const center = this.allArticles.findIndex(item => Number(item.article_id) === Number(initialArticle.article_id));
+				const renderNeighbor = async item => {
+					const article = await this.getArticleContentById(item.article_id, item.update_time, true).catch(() => null);
+					if (!article) return [];
+					this.allArticleData[article.article_id] = article;
+					return this.generateArticleRenderData(article);
+				};
+				this.allArticleData[initialArticle.article_id] = initialArticle;
+				this.allPages = await this.generateArticleRenderData(initialArticle);
+				this.currentPageIdx = 0;
+				for (let i = center - 1; i >= 0; i--) {
+					const pages = await renderNeighbor(this.allArticles[i]);
+					this.allPages.unshift(...pages);
+					this.currentRenderIdx = this.currentRenderIdx.map(index => index + pages.length);
+					this.currentPageIdx += pages.length;
+				}
+				if (this.paragraphLostHint) {
+					this.paragraphLostHint = false;
+					this.paragraphId = -1;
+					uni.showToast({
+						title: this.$t('reader.article.paragraphModifiedOrDeleted'),
+						icon: 'none'
+					});
+				} else if (this.paragraphId != -1) {
+					this.gotoParagraph(initialArticle.article_id, this.paragraphId, true);
+				} else if (this.historyMode) {
+					const index = this.allPages.findIndex(page => Number(page.articleId) === Number(initialArticle.article_id) && page.idx === this.savedReadingPage);
+					if (index >= 0) this.currentPageIdx = index;
+				}
+				this.renderNewPages();
+				this.showArticleCentos();
+				this.shownCommentsBtn = [];
+				this.shownParaTitleListenBtns = [];
+				this.scheduleCommentDisplayUpdate(80);
+				uni.hideLoading();
+				this.onRendering = false;
+				for (let i = center + 1; i < this.allArticles.length; i++) {
+					this.allPages.push(...await renderNeighbor(this.allArticles[i]));
+					if (i === center + 1) this.renderNewPages();
+				}
+			} finally {
+				this.onRendering = false;
+				uni.hideLoading();
+			}
 		},
 		delay(ms) {
 			return new Promise(resolve => setTimeout(resolve, ms));
@@ -964,44 +914,34 @@ export default {
 					name: this.$t('reader.article.previewTitle')
 				}));
 			}
-			try {
-				let res = await axios.get(this.$baseUrl + '/library/get_novel_by_id?id=' + this.novelId, {});
-				if (res.status == 200) {
-					articleDB.novels.put(res.data[0]);
-					return res.data[0];
-				}
-			} catch(e) {
-				let matchedNovels = await articleDB.novels.where("novel_id").equals(Number(this.novelId)).toArray();
-				if(matchedNovels.length > 0) {
-					return matchedNovels[0];
-				}
-			}
-			
+			return getReaderNovel(this.$baseUrl, this.novelId, this.localOnly);
 		},
 		async loadAllArticles() {
-			if (this.isPreviewMode) {
-				return [JSON.parse(JSON.stringify(this.previewPayload.article))];
-			}
-			try{
-				let res = await axios.get(this.$baseUrl + '/library/get_articles?id=' + this.novelId, {});
-				if (res.status == 200) {
-					return res.data;
-				} 
-			} catch(e) {
-				let articles = await articleDB.articles.where("novel_id").equals(this.novelId).toArray();
-				articles.sort((a, b) =>{
-					return a.article_chapter - b.article_chapter;
-				})
-				return articles;
-			}
+			if (this.isPreviewMode) return [JSON.parse(JSON.stringify(this.previewPayload.article))];
+			return getReaderCatalog(this.$baseUrl, this.novelId, this.localOnly || isOffline());
 		},
 		normalizeArticleParagraphIds(articleData) {
 			if (!articleData || !Array.isArray(articleData.content)) {
 				return articleData;
 			}
+			const reserved = new Set(
+				articleData.content
+					.filter((item) => item && (!item.type || item.type === 'text'))
+					.map((item) => Number(item.id ?? item.paragraph_id))
+					.filter((id) => Number.isSafeInteger(id) && id > 0)
+			);
+			let autoId = 1;
 			for (let item of articleData.content) {
-				if (item && item.id == undefined && item.paragraph_id != undefined) {
-					item.id = item.paragraph_id;
+				if (!item || (item.type && item.type !== 'text')) {
+					continue;
+				}
+				const explicit = Number(item.id ?? item.paragraph_id);
+				if (Number.isSafeInteger(explicit) && explicit > 0) {
+					item.id = explicit;
+				} else {
+					while (reserved.has(autoId)) autoId++;
+					item.id = autoId++;
+					reserved.add(item.id);
 				}
 			}
 			return articleData;
@@ -1032,34 +972,13 @@ export default {
 				if (String(previewArticle.article_id) !== String(article_id)) return undefined;
 				return this.parseReaderArticleContent(previewArticle);
 			}
-			if (allowHistory) {
-				let matchedArticles = await articleDB.articles.where("article_id").equals(article_id).toArray();
-				if (matchedArticles.length > 0 && utc2beijing(matchedArticles[0].update_time) >= utc2beijing(onlineTime)) {
-					return this.parseReaderArticleContent(matchedArticles[0]);
+			if (allowHistory && !this.localOnly && !isOffline()) {
+				const candidate = await articleDB.articles.get(Number(article_id)).catch(() => null);
+				if (candidate && utc2beijing(candidate.update_time) >= utc2beijing(onlineTime)) {
+					return this.parseReaderArticleContent(candidate);
 				}
 			}
-			try{
-				let res = await axios.get(this.$baseUrl + '/articles/get_article?id=' + article_id + "&isCaching=true", {});
-				if (res.status == 200) {
-					articleDB.articles.put(res.data[0]);
-					return this.parseReaderArticleContent(res.data[0]);
-				}
-			} catch(e){
-				let matchedArticles = await articleDB.articles.where("article_id").equals(Number(article_id)).toArray();
-				if(matchedArticles.length > 0) {
-					uni.showToast({
-						 title: this.$t('reader.article.offlineMode'),
-						 icon: "loading"
-					})
-					return this.parseReaderArticleContent(matchedArticles[0]);
-				} else {
-					setTimeout(() => {
-						uni.redirectTo({
-							url: "../article?id=" + this.articleId + '&novelId=' + this.novelId
-						})
-					}, 300)
-				}
-			}
+			return this.parseReaderArticleContent(await getReaderArticle(this.$baseUrl, article_id, { localOnly: this.localOnly }));
 		},
 		async vRenderParagraph(text, ids, title, showTitle) {
 			this.vRenderIds = ids;
@@ -1261,6 +1180,11 @@ export default {
 				}, 250);
 			} else {
 				if (this.isPreviewMode) {
+					this.isAnimating = false;
+					return;
+				}
+				if (this.localOnly || isOffline()) {
+					uni.showToast({ title: this.$t('offline.endAvailable'), icon: 'none' });
 					this.isAnimating = false;
 					return;
 				}
@@ -1507,7 +1431,7 @@ export default {
 				this.allPages = [];
 				this.currentRenderIdx = [];
 				setTimeout(async () => {
-					this.loadAllPages();
+					this.loadAllPages().catch(() => { this.readerLoadError = true; });
 				})
 			}
 		},
@@ -1517,7 +1441,7 @@ export default {
 			this.allPages = [];
 			this.currentRenderIdx = [];
 			setTimeout(async () => {
-				this.loadAllPages();
+				this.loadAllPages().catch(() => { this.readerLoadError = true; });
 			})
 		},
 		async selectFont(fontKey) {
@@ -1534,7 +1458,7 @@ export default {
 			this.allPages = [];
 			this.currentRenderIdx = [];
 			setTimeout(async () => {
-				this.loadAllPages();
+				this.loadAllPages().catch(() => { this.readerLoadError = true; });
 			})
 		},
 		gotoMenu() {
@@ -1550,6 +1474,7 @@ export default {
 		},
 		// 段落划线、段落评论相关功能
 		async getArticleCento(articleId) {
+			if (this.localOnly || isOffline()) return [];
 			let tk = JSON.parse(window.localStorage.getItem('token'));
 			if (tk) tk = tk.tk;
 			let res = await axios.get(this.$baseUrl + '/articles/get_my_article_cento?article_id=' + articleId, {
@@ -1565,8 +1490,8 @@ export default {
 		async showArticleCentos() {
 			if (this.isPreviewMode) return;
 			if(!this.allPages[this.currentPageIdx]) return;
-			let centos = await this.getArticleCento(this.allPages[this.currentPageIdx].articleId);
-			for (let item of centos) {
+			const centos = await this.getArticleCento(this.allPages[this.currentPageIdx].articleId).catch(() => []);
+			for (let item of centos || []) {
 				for (let para of this.allArticleData[this.allPages[this.currentPageIdx].articleId.toString()].content) {
 					if (para.id === item.paragraph_id) {
 						para.cento = item;
@@ -1682,8 +1607,12 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 			}
 			this.selectedParagraph = null;
 			this.selectionMode = false;
-			for (let para of this.allArticleData[this.allPages[this.currentPageIdx].articleId.toString()].content) {
-				para.selected = false;
+			const currentPage = this.allPages && this.allPages[this.currentPageIdx];
+			const currentArticle = currentPage && this.allArticleData && this.allArticleData[String(currentPage.articleId)];
+			if (currentArticle && Array.isArray(currentArticle.content)) {
+				for (let para of currentArticle.content) {
+					para.selected = false;
+				}
 			}
 		},
 		getParagraphCommentAmountCache(articleId) {
@@ -1808,8 +1737,10 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 			}, []);
 		},
 		scheduleCommentDisplayUpdate(delay = 0) {
-			if (this.isPreviewMode) {
+			if (this.isPreviewMode || this.localOnly || isOffline()) {
 				this.shownCommentsBtn = [];
+				this.invalidateCommentDisplayUpdate();
+				return;
 			}
 			this.commentDisplayTaskId += 1;
 			let taskId = this.commentDisplayTaskId;
@@ -2037,6 +1968,7 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 		gotoParagraphComment(paragraphId){
 			if (this.isPreviewMode) return;
 			const currentArticleId = this.allPages[this.currentPageIdx]?.articleId ?? this.articleId;
+			this.clearSelection();
 			this.commentDrawerData = {
 				novelId: this.novelId,
 				articleId: currentArticleId,
@@ -2122,8 +2054,18 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 			this.currentRenderIdx = [];
 			this.renderNewPages();
 		},
-		gotoParagraph(articleId, paragraphId) {
+		gotoParagraph(articleId, paragraphId, notifyIfMissing = false) {
 			console.log("gotoParagraph", articleId, paragraphId);
+			const numericPid = Number(paragraphId);
+			if (notifyIfMissing && (!Number.isFinite(numericPid) || numericPid <= 0)) {
+				this.gotoArticleById(articleId);
+				this.paragraphId = -1;
+				uni.showToast({
+					title: this.$t('reader.article.paragraphModifiedOrDeleted'),
+					icon: 'none'
+				});
+				return false;
+			}
 			for(let i = 0; i < this.allPages.length; i ++) {
 				let page = this.allPages[i];
 				if(page.articleId == articleId && page.inPagesParagraphIds && (page.inPagesParagraphIds.indexOf(String(paragraphId)) != -1 || paragraphId == -1)) {
@@ -2134,9 +2076,18 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 					setTimeout(() => {
 						this.paragraphId = -1;
 					}, 2000)
-					return;
+					return true;
 				}
 			}
+			if (notifyIfMissing) {
+				this.gotoArticleById(articleId);
+				this.paragraphId = -1;
+				uni.showToast({
+					title: this.$t('reader.article.paragraphModifiedOrDeleted'),
+					icon: 'none'
+				});
+			}
+			return false;
 		},
 		gotoArticleById(articleId) {
 			for(let i = 0; i < this.allPages.length; i ++) {
@@ -2206,7 +2157,7 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 		handleExcerptNavigation(data) {
 			// 关闭书摘抽屉
 			this.handleCloseExcerptDrawerManually();
-			this.gotoParagraph(data.articleId, data.paragraphId);
+			this.gotoParagraph(data.articleId, data.paragraphLost ? -1 : data.paragraphId, true);
 		},
 		handleFeedback() {
 			this.feedbackDialogVisible = true;
@@ -2258,12 +2209,14 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 				return;
 			}
 			if (!this.onRendering && !this.isPreviewMode) {
-				if(!oldPage || newPage.articleId != oldPage.articleId) {
-					axios.get(this.$baseUrl + '/articles/novel_clicked?id=' + newPage.articleId, {});
+				if ((!oldPage || newPage.articleId != oldPage.articleId) && !isOffline() && !this.localOnly) {
+					axios.get(this.$baseUrl + '/articles/novel_clicked?id=' + newPage.articleId, {}).catch(() => {});
 				}
 				this.articleId = newPage.articleId;
-				window.localStorage.setItem("ReaderHistory_" + this.novelInfo.novel_id, this.allArticleData[newPage.articleId].article_chapter);
-				window.localStorage.setItem("ReaderHistoryPage_" + this.novelInfo.novel_id, newPage.idx);
+				const progress = this.getCurrentReadingProgressPayload();
+				if (progress && this.readingAccountId === localAccountId()) {
+					recordReadingProgress(progress, this.readingAccountId).catch(() => {});
+				}
 				this.scheduleReadingProgressSync();
 				if (!oldPage || newPage.articleId != oldPage.articleId) {
 					this.showArticleCentos(newValue);
@@ -2366,6 +2319,8 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 		}
 	},
 	async onLoad(option) {
+		this.localOnly = option.local === '1';
+		this.readingAccountId = localAccountId();
 		this.previewKey = String(option.previewKey || '');
 		this.previewPayload = readReaderPreview(this.previewKey);
 		this.isPreviewMode = !!this.previewPayload;
@@ -2383,7 +2338,10 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 			this.updateTimeAndBattery();
 		}, 5000);
 		this.loadReaderSettings();
-		await Promise.all([this.initReaderFonts(), this.loadReaderBackgroundSkins()]);
+		if (!this.localOnly && !isOffline()) {
+			await this.initReaderFonts();
+			this.loadReaderBackgroundSkins();
+		}
 		uni.showLoading({
 			title: this.$t('common.loading')
 		});
@@ -2397,15 +2355,27 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 		}
 		this.articleId = option.id;
 		if(option.novelId) this.novelId = option.novelId;
-		if(option.paragraphId) this.paragraphId = option.paragraphId;
-		let article = await this.getArticleContentById(this.articleId);
-		this.novelId = article.novel_id;
-		this.novelInfo = await this.getNovelInfo();
-		// 判断是否是打开与上次退出时一样的章节，如果是的话则为历史回溯模式
-		if (!this.isPreviewMode && window.localStorage.getItem("ReaderHistory_" + this.novelInfo.novel_id) == article.article_chapter) {
-			this.historyMode = true;
+		this.paragraphLostHint = option.paragraphLost === '1' || (option.paragraphId !== undefined && Number(option.paragraphId) <= 0);
+		if(option.paragraphId && Number(option.paragraphId) > 0) this.paragraphId = option.paragraphId;
+		try {
+			const article = await this.getArticleContentById(this.articleId);
+			if (!article) throw new Error('Chapter unavailable');
+			if (this.mangaRedirectGuard) {
+				uni.hideLoading();
+				return;
+			}
+			this.novelId = Number(article.novel_id);
+			this.novelInfo = await this.getNovelInfo().catch(() => null) || { novel_id: this.novelId, name: article.title };
+			const progress = this.isPreviewMode ? null : await getLocalReadingProgress(this.novelId, this.readingAccountId);
+			this.historyMode = Boolean(progress && (Number(progress.article_id) === Number(article.article_id) ||
+				(!progress.article_id && Number(progress.article_chapter) === Number(article.article_chapter))));
+			this.savedReadingPage = this.historyMode ? Number(progress.page_idx) || 0 : 0;
+			await this.loadAllPages(article);
+		} catch (error) {
+			uni.hideLoading();
+			this.readerLoadError = true;
+			return;
 		}
-		await this.loadAllPages();
 		if (!this.isPreviewMode) this.scheduleReadingProgressSync(0);
 		window.onVolumnKeyPressCallback = (event) => {
 		    if (event.detail === 'up') {
@@ -2469,6 +2439,11 @@ ${this.$t('reader.article.copyAttribution', { brand: this.$t('nav.brand'), url: 
 </script>
 
 <style scoped lang="scss">
+.offline-reader-error {
+	padding: 50rpx 32rpx;
+	text-align: center;
+}
+
 .drawer-header {
 	display: flex;
 	justify-content: space-between;

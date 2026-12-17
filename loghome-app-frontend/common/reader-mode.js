@@ -27,6 +27,7 @@ export function buildReaderUrl(mode, options = {}) {
 	if (Number(options.paragraphId) > 0) {
 		params.push(`paragraphId=${encodeURIComponent(Number(options.paragraphId))}`);
 	}
+	if (options.local) params.push('local=1');
 	if (options.previewKey) {
 		params.push(`previewKey=${encodeURIComponent(String(options.previewKey))}`);
 	}

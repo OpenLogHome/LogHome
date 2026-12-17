@@ -40,15 +40,17 @@ function registerReaderExcerpts(router, { auth, query }) {
     if (!novelId || !limit || limit > 50) return res.status(400).json({ msg:'书摘查询参数无效' });
     try {
       // Aggregate comments once: joining raw comments repeatedly scans an unindexed cento_id.
+      // Comment-only anchors (is_delete = 2) contribute to comment_count without counting as personal highlights.
       const rows = await query(`SELECT ac.paragraph_id, ac.paragraph,
-        COUNT(ac.article_cento_id) AS highlight_count, COALESCE(SUM(nc.comment_count),0) AS comment_count,
+        COUNT(CASE WHEN ac.is_delete = 0 THEN ac.article_cento_id END) AS highlight_count, COALESCE(SUM(nc.comment_count),0) AS comment_count,
         a.title AS article_title, a.article_chapter, a.article_id
         FROM article_cento ac JOIN articles a ON a.article_id = ac.article_id
         JOIN novels n ON n.novel_id = a.novel_id
         LEFT JOIN (SELECT cento_id, COUNT(*) AS comment_count FROM novel_comments
           WHERE deleted = 0 AND cento_id > 0 GROUP BY cento_id) nc ON nc.cento_id = ac.article_cento_id
-        WHERE a.novel_id = ? AND ac.is_delete = 0 AND ${PUBLIC_ARTICLE}
+        WHERE a.novel_id = ? AND (ac.is_delete IN (0, 2) OR nc.comment_count > 0) AND ${PUBLIC_ARTICLE}
         GROUP BY ac.paragraph_id, ac.paragraph, a.title, a.article_chapter, a.article_id
+        HAVING highlight_count > 0
         ORDER BY highlight_count DESC, comment_count DESC, a.article_id, ac.paragraph_id
         LIMIT ?`, [novelId,limit]);
       return res.json(rows);

@@ -297,9 +297,18 @@ export default {
     initializeReaderPosition() {
       clearTimeout(this.readerSaveTimer); this.readerProgressAccount = readingToken(); this.lastReaderCloudSave = 0
       this.resetReaderHighlightScope()
-      this.readerInitialPosition = initialReaderPosition(this.$route.query, localReadingProgress(this.novel.novel_id), this.article.article_id)
+      const query = (this.$route && this.$route.query) || {}
+      this.readerInitialPosition = initialReaderPosition(query, localReadingProgress(this.novel.novel_id), this.article.article_id)
       this.readerPosition = this.readerInitialPosition; this.readerReady = true; this.readerNavigationVisible = false; this.readerExcerptsVisible = false
       try { this.readerJumpUndo = JSON.parse(sessionStorage.getItem(this.readerUndoKey()) || 'null') } catch (_) { this.readerJumpUndo = null }
+      if (typeof window !== 'undefined' && !query.resume && query.pageIdx === undefined) {
+        const rawPid = query.paragraphId
+        const isExplicitLost = query.paragraphLost === '1' || (rawPid !== undefined && rawPid !== '' && Number(rawPid) < 0)
+        const isMissingTarget = rawPid !== undefined && rawPid !== '' && Number(rawPid) > 0 && Array.isArray(this.paragraphs) && this.paragraphs.length > 0 && !this.paragraphs.some(item => item.id === Number(rawPid))
+        if ((isExplicitLost || isMissingTarget) && this.$message && typeof this.$message.info === 'function') {
+          this.$message.info(typeof this.$t === 'function' ? this.$t('原段落已被作者修改或删除') : '原段落已被作者修改或删除')
+        }
+      }
     },
     checkReaderProgressAccount() {
       if (this.readerProgressAccount === readingToken()) return false
@@ -398,7 +407,7 @@ export default {
     },
 
     onCommentsChanged(source) {
-      this.fetchParagraphCommentsCount(); this.loadHighlights()
+      this.fetchParagraphCommentsCount()
       if (source === 'drawer' && this.$refs.chapterReviews) this.$refs.chapterReviews.onOpen()
     },
 

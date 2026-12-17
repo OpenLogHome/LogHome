@@ -81,12 +81,40 @@ def run(command, cwd, env, log, timeout=1200):
     require(result.returncode == 0, f'命令失败（{result.returncode}），日志：{log}')
 
 
+def official_hbuilder_cli(path):
+    cli = Path(path).expanduser().resolve()
+    require(cli.is_file(), f'HBuilderX CLI 不存在：{cli}')
+    with cli.open('rb') as stream:
+        header = stream.read(4)
+    mac_executable = header in {b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'}
+    require(cli.name.lower() in ('cli', 'cli.exe') and
+            (mac_executable or header.startswith(b'MZ') or header == b'\x7fELF'),
+            '请指定 HBuilderX 安装目录内的官方 cli 可执行文件')
+    return cli
+
+
 def find_tools(root, args):
-    candidates = [args.hbuilder_cli, os.environ.get('HBUILDERX_CLI'),
-                  '/Applications/HBuilderX.app/Contents/MacOS/cli',
-                  r'C:\Program Files\HBuilderX\cli.exe', r'C:\HBuilderX\cli.exe']
-    cli = next((Path(p).expanduser() for p in candidates if p and Path(p).expanduser().is_file()), None)
-    require(cli, '找不到 HBuilderX CLI，请传 --hbuilder-cli')
+    cli_path = args.hbuilder_cli or os.environ.get('HBUILDERX_CLI')
+    if not cli_path:
+        candidates = ['/Applications/HBuilderX.app/Contents/MacOS/cli',
+                      '/Applications/HBuilderX-Alpha.app/Contents/MacOS/cli',
+                      r'C:\Program Files\HBuilderX\cli.exe', r'C:\HBuilderX\cli.exe']
+        cli_path = next((p for p in candidates if Path(p).is_file()), None)
+    require(cli_path, '找不到 HBuilderX CLI，请传 --hbuilder-cli')
+    cli = official_hbuilder_cli(cli_path)
+    browser_path = os.environ.get('LOGHOME_RELEASE_BROWSER')
+    if not browser_path:
+        candidates = [shutil.which(name) for name in ('chromium', 'google-chrome', 'msedge', 'chrome')]
+        candidates += ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+                       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
+        for variable in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'):
+            if os.environ.get(variable):
+                directory = Path(os.environ[variable])
+                candidates += [directory / 'Google/Chrome/Application/chrome.exe',
+                               directory / 'Microsoft/Edge/Application/msedge.exe']
+        browser_path = next((p for p in candidates if p and Path(p).is_file()), None)
+    require(browser_path and Path(browser_path).expanduser().is_file(),
+            '找不到 Chrome、Chromium 或 Edge，请设置 LOGHOME_RELEASE_BROWSER')
     candidates = [args.java_home, os.environ.get('JAVA_HOME'),
                   '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
                   str(Path(os.environ.get('PROGRAMFILES', r'C:\Program Files')) / 'Android/Android Studio/jbr')]
@@ -112,7 +140,8 @@ def find_tools(root, args):
     require(tools, 'Android build-tools 缺少 aapt/apksigner')
     require((root / 'loghome-android/key.properties').is_file(), '缺少 key.properties，无法生成已有签名的正式 APK')
     require((root / 'loghome-android' / ('gradlew.bat' if os.name == 'nt' else 'gradlew')).is_file(), '缺少 Gradle wrapper')
-    return {**tools, 'cli': cli.resolve(), 'java': java.resolve(), 'node': node, 'sdk': sdk.resolve()}
+    return {**tools, 'cli': cli, 'browser': Path(browser_path).expanduser().resolve(),
+            'java': java.resolve(), 'node': node, 'sdk': sdk.resolve()}
 
 
 def check_backend(url):
@@ -137,6 +166,27 @@ def production_env(path, url):
             path.unlink(missing_ok=True)
         else:
             path.write_bytes(original)
+
+
+@contextlib.contextmanager
+def android_web_manifest(path):
+    original = path.read_bytes()
+    text = original.decode('utf-8-sig')
+    # HBuilderX permits comments and trailing commas in manifest.json.
+    strings = r'"(?:\\.|[^"\\])*"'
+    text = re.sub(rf'{strings}|//[^\r\n]*|/\*.*?\*/',
+                  lambda match: match[0] if match[0].startswith('"') else ' ', text, flags=re.S)
+    text = re.sub(rf'{strings}|,(?=\s*[}}\]])',
+                  lambda match: match[0] if match[0].startswith('"') else '', text)
+    manifest = json.loads(text)
+    h5 = manifest.setdefault('h5', {})
+    h5.setdefault('uniStatistics', {})['enable'] = False
+    h5.setdefault('optimization', {}).setdefault('treeShaking', {})['enable'] = False
+    try:
+        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=4) + '\n', encoding='utf-8')
+        yield
+    finally:
+        path.write_bytes(original)
 
 
 def assignment_expression(source):
@@ -283,12 +333,19 @@ def release(root, args):
         if web_zip.exists():
             shutil.copy2(web_zip, output / 'previous-web.zip')
         print('1/5 HBuilderX 发行 Web 前端', flush=True)
-        with production_env(frontend / '.env.production.local', url):
+        with production_env(frontend / '.env.production.local', url), android_web_manifest(frontend / 'manifest.json'):
             run([tools['cli'], 'publish', 'web', '--project', frontend.resolve(),
                  '--webHosting', 'false', '--sourceMap', 'false'], root, env, output / 'hbuilder.log')
         log = (output / 'hbuilder.log').read_text(encoding='utf-8', errors='replace')
+        require(not re.search(r'需要先登录|请先登录|not logged in', log, re.I),
+                f'请先在 HBuilderX 登录并重新发行，日志：{output / "hbuilder.log"}')
         require(not re.search(r'ERROR in|编译失败|发行失败|^Error:', log, re.M), f'HBuilderX 发行失败，日志：{output / "hbuilder.log"}')
         verify_frontend(build, url, tools['node'])
+        for bundle in (build / 'static/js').rglob('*.js'):
+            require(b'$$STAT__DBDATA:' not in bundle.read_bytes(), f'Android Web 仍包含 uni 统计模块：{bundle.name}')
+        print('    校验 H5 运行时和交互', flush=True)
+        run([tools['node'], Path(__file__).with_name('verify_h5.cjs'), build, tools['browser']],
+            root, env, output / 'h5-smoke.log', 120)
         print('2/5 生成并校验 Android 内置 web.zip', flush=True)
         pack_web(build, web_zip)
         zip_replaced = True
@@ -308,10 +365,17 @@ def release(root, args):
         verify_apk(apk, web_zip, tools, env, output, name, code)
         destination = output / f'LogHome-Beta-{name}-{code}.apk'
         shutil.copy2(apk, destination)
+        web_file_count = len(web_files(build))
+        # The Android build has different settings from the standalone Web build.
+        shutil.move(str(build), str(output / 'android-web'))
+        _, previous_web, _ = moved[0]
+        if previous_web:
+            shutil.move(str(previous_web), str(build))
+        moved.pop(0)
         manifest = {'status': 'verified', 'versionName': name, 'versionCode': code,
                     'backendEndpoint': url, 'packageName': PACKAGE, 'apk': str(destination.resolve()),
                     'apkSha256': sha256(destination), 'webZipSha256': sha256(web_zip),
-                    'webFileCount': len(web_files(build)), 'signatureVerified': True,
+                    'webFileCount': web_file_count, 'signatureVerified': True, 'h5SmokeVerified': True,
                     'apkEmbeddedWebVerified': True, 'createdAt': dt.datetime.now(dt.timezone.utc).isoformat()}
         (output / 'release-manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         print(json.dumps(manifest, ensure_ascii=False, indent=2), flush=True)

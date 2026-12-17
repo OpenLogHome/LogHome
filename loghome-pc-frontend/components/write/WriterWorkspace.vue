@@ -1495,7 +1495,10 @@ export default {
       this.trackCatalogChanges();
       clearTimeout(this.saveTimer);
       clearTimeout(this.saveMaxTimer);
+      this.saveTimer = null;
       this.saveMaxTimer = null;
+      this.lastEditAt = 0;
+      this.dirtySince = 0;
       clearInterval(this.snapshotTimer);
       if (this.activity) {
         // stop() enqueues the report synchronously; network reporting need not
@@ -1653,6 +1656,26 @@ export default {
         this.trackCatalogChanges();
       }
     },
+    scheduleAutosave() {
+      const now = Date.now();
+      const debounceDelay = this.lastEditAt
+        ? Math.max(0, 800 - (now - this.lastEditAt))
+        : 800;
+      clearTimeout(this.saveTimer);
+      this.saveTimer = setTimeout(() => {
+        this.saveTimer = null;
+        this.save(false);
+      }, debounceDelay);
+      if (!this.saveMaxTimer) {
+        const maxDelay = this.dirtySince
+          ? Math.max(0, 5000 - (now - this.dirtySince))
+          : 5000;
+        this.saveMaxTimer = setTimeout(() => {
+          this.saveMaxTimer = null;
+          this.save(false);
+        }, maxDelay);
+      }
+    },
     changed() {
       this.trackCatalogChanges();
       if (this.loadingArticle || !this.session || !this.canEdit) return;
@@ -1664,20 +1687,18 @@ export default {
         if (writerSignature(this.article) === this.session.baseline) {
           clearTimeout(this.saveTimer);
           clearTimeout(this.saveMaxTimer);
+          this.saveTimer = null;
           this.saveMaxTimer = null;
+          this.dirtySince = 0;
           this.status = this.session.saving ? "saving" : "synced";
           return;
         }
         this.status = this.session.saving ? "saving" : "pending";
       }
-      clearTimeout(this.saveTimer);
-      this.saveTimer = setTimeout(() => this.save(false), 800);
-      if (!this.saveMaxTimer) {
-        this.saveMaxTimer = setTimeout(() => {
-          this.saveMaxTimer = null;
-          this.save(false);
-        }, 5000);
-      }
+      const now = Date.now();
+      this.lastEditAt = now;
+      if (!this.dirtySince) this.dirtySince = now;
+      this.scheduleAutosave();
     },
     changeTitle(value) {
       this.article.title = value;
@@ -1698,10 +1719,18 @@ export default {
       }
     },
     async save(snapshot = false) {
-      if (!this.session || this.loadingArticle || this.saving) return;
+      if (
+        !this.session ||
+        this.loadingArticle ||
+        this.saving ||
+        this.conflictOpen
+      )
+        return;
       clearTimeout(this.saveTimer);
       clearTimeout(this.saveMaxTimer);
+      this.saveTimer = null;
       this.saveMaxTimer = null;
+      this.dirtySince = 0;
       const session = this.session;
       this.saving = true;
       try {
@@ -1711,17 +1740,30 @@ export default {
         } else await session.save(snapshot);
       } catch (error) {
         if (error.remote) {
-          this.conflictLocal = { ...this.article };
+          clearTimeout(this.saveTimer);
+          clearTimeout(this.saveMaxTimer);
+          this.saveTimer = null;
+          this.saveMaxTimer = null;
+          this.conflictLocal = {
+            ...this.article,
+            updatedAt: this.lastEditAt || Date.now(),
+          };
           this.conflictRemote = error.remote;
           this.conflictOpen = true;
         } else this.stateDetail = error.message;
       } finally {
         this.saving = false;
-        // Edits made during a slow upload must not lose their autosave timer.
-        if (this.session === session && !this.loadingArticle && !this.realtime &&
-            this.status === "pending" && session.writable) {
-          clearTimeout(this.saveTimer);
-          this.saveTimer = setTimeout(() => this.save(false), 0);
+        // Edits made during a slow upload must not lose their autosave timer,
+        // while active continuous typing keeps its debounce / max-wait throttle.
+        if (
+          this.session === session &&
+          !this.loadingArticle &&
+          !this.realtime &&
+          !this.conflictOpen &&
+          this.status === "pending" &&
+          session.writable
+        ) {
+          this.scheduleAutosave();
         }
       }
     },
@@ -1731,6 +1773,12 @@ export default {
       if (await this.leaveChapter()) await this.openArticle(item);
     },
     chooseRemote() {
+      clearTimeout(this.saveTimer);
+      clearTimeout(this.saveMaxTimer);
+      this.saveTimer = null;
+      this.saveMaxTimer = null;
+      this.lastEditAt = 0;
+      this.dirtySince = 0;
       this.article = this.session.adoptRemote(this.conflictRemote);
       this.conflictOpen = false;
       this.stateDetail = "";
@@ -1744,8 +1792,14 @@ export default {
         ...this.article,
         title: this.conflictLocal.title,
         content: this.conflictLocal.content,
+        updated_at: this.conflictRemote.updated_at || this.article.updated_at,
+        create_time: this.conflictRemote.create_time || this.article.create_time,
+        content_hash:
+          this.conflictRemote.content_hash || this.article.content_hash,
       };
       this.session.article = this.article;
+      this.lastEditAt = Date.now();
+      this.dirtySince = this.lastEditAt;
       this.conflictOpen = false;
       this.stateDetail = "";
       this.status = "pending";
@@ -2003,7 +2057,7 @@ export default {
           content: this.article.content,
           is_draft: options.mode === "now" ? 0 : 1,
         };
-        await writerPost("modify_article", {
+        const result = await writerPost("modify_article", {
           ...published,
           schedule_time: options.mode === "schedule" ? options.time : null,
           clear_schedule: options.mode === "schedule" ? 0 : 1,
@@ -2011,6 +2065,9 @@ export default {
           collab_revision: checkpoint ? checkpoint.revision : undefined,
           writer_create_time: writerTime(),
         });
+        if (!this.realtime && result && result.writer_snapshot) {
+          this.session.acknowledgeSnapshot(published, result.writer_snapshot);
+        }
         this.session.publishedSignature = writerSignature(published);
         this.article.is_draft = published.is_draft;
         this.trackCatalogChanges();
@@ -2065,6 +2122,7 @@ export default {
       if (this.catalogDragKey(event)) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
+        if (this.conflictOpen) return;
         if (this.$refs.manga) this.$refs.manga.save(true);
         else this.save(true);
       }
@@ -2100,7 +2158,8 @@ export default {
       if (this.session) this.session.releaseOnUnload();
     },
     online() {
-      if (this.session && this.session.writable) this.save(true);
+      if (this.session && this.session.writable && !this.conflictOpen)
+        this.save(true);
     },
   },
 };

@@ -48,6 +48,7 @@
 								fill="currentColor" p-id="2308"></path>
 						</svg>
 						<span class="comment-source-title">{{ $t('reader.book.fromChapterTitle', { title: reviewMsg.article_title || article.title }) }}</span>
+						<span class="comment-source-modified" v-if="reviewMsg.cento && Number(reviewMsg.cento.paragraph_id) <= 0">{{ $t('reader.book.paragraphModified') }}</span>
 						<div class="cento" v-if="reviewMsg.cento">
 							{{reviewMsg.cento.paragraph}}
 						</div>
@@ -301,18 +302,20 @@
 				});
 			},
 			navToChapter() {
-				console.log(this.reviewMsg.cento);
 				const readerProps = window.localStorage.getItem("readerProps");
 				const isPageReader = readerProps !== "text";
-				const paragraphId = this.reviewMsg?.cento?.paragraph_id;
+				const rawParagraphId = this.reviewMsg?.cento?.paragraph_id;
+				const paragraphId = Number(rawParagraphId);
+				const isParagraphLost = Boolean(this.reviewMsg?.cento) && (!Number.isFinite(paragraphId) || paragraphId <= 0);
 				let url = isPageReader
 					? `/pages/readers/newReader/article?id=${this.reviewMsg.article_id}`
 					: `/pages/readers/article_rich?id=${this.reviewMsg.article_id}`;
-				if (paragraphId) {
+				if (Number.isFinite(paragraphId) && paragraphId > 0) {
 					url += `&paragraphId=${paragraphId}`;
+				} else if (isParagraphLost) {
+					url += `&paragraphLost=1`;
 				}
 				uni.navigateTo({ url });
-			
 			},
 			gotoPersonalPage(userId) {
 				this.$emit("navigate")
@@ -741,6 +744,17 @@
 	.icon {
 		flex: none;
 		color: inherit;
+	}
+
+	.comment-source-modified {
+		flex: none;
+		margin-left: auto;
+		padding: 2rpx 12rpx;
+		border-radius: 999rpx;
+		border: 1rpx solid var(--manga-line);
+		font-size: 20rpx;
+		line-height: 1.4;
+		color: var(--manga-muted);
 	}
 
 	.cento {

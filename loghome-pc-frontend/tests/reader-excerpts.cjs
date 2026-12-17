@@ -163,6 +163,13 @@ async function main() {
   const destroyed = reader.loadHighlights(); articleDefinition.beforeDestroy.call(reader)
   highlightReads[9].resolve([row(888)]); await destroyed
   assert.equal(reader.highlights.length, 0); assert.equal(listeners.size, 0)
-  console.log('PASS late highlight mutations cannot close new selections, clear new busy state or refresh another chapter; teardown rejects pending reads')
+  let countRefreshes = 0, chapterRefreshes = 0
+  const commentReader = instance('pages/article/_id.vue', { article: { article_id: 11 }, novel: { novel_id: 7 } })
+  commentReader.fetchParagraphCommentsCount = () => { countRefreshes++ }
+  commentReader.loadHighlights = () => { throw new Error('paragraph comment changes must not reload personal highlights') }
+  commentReader.$refs = { chapterReviews: { onOpen: () => { chapterRefreshes++ } } }
+  commentReader.onCommentsChanged('drawer')
+  assert.equal(countRefreshes, 1); assert.equal(chapterRefreshes, 1)
+  console.log('PASS late highlight mutations cannot close new selections, clear new busy state or refresh another chapter; comment changes remain independent of highlights')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

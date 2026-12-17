@@ -394,6 +394,10 @@ import FansContributionBoard from '@/components/FansContributionBoard.vue'
 import LogPowerWordmark from '@/components/LogPowerWordmark.vue'
 import nothing from '../../components/nothing.vue'
 import axios from 'axios'
+import { isOffline } from '../../lib/connectivity.js'
+import { onlineSession, localAccountId, readAccountSnapshot, writeAccountSnapshot } from '../../lib/offlineSession.js'
+import { buildReaderUrl, getReaderMode } from '../../common/reader-mode.js'
+import { isReaderDownloadable, getLocalReaderArticles, getLocalReadingProgress, getReaderNovel, getReaderCatalog, getReaderArticle, getOfflineReaderUrl, rememberCloudReadingProgress } from '../../lib/offlineReader.js'
 import tippingBar from "../../components/tipping/tippingBar.vue"
 import springBack from '../../components/springBack.vue'
 import html2canvas from 'html2canvas'
@@ -872,47 +876,20 @@ export default {
 				}
 			})
 		},
-		startReading() {
-			const uid = this.uid;
-			let _this = this;
-			let articles = this.articles;
-			console.log(articles);
-			if (articles.length == 0) {
-				uni.showToast({
-					title: this.$t('reader.book.noChaptersInBook'),
-					icon: 'none',
-					duration: 2000
-				});
+		async startReading() {
+			if (isOffline()) {
+				const url = await getOfflineReaderUrl(this.uid).catch(() => '');
+				if (url) uni.navigateTo({ url });
+				else this.navtoSection();
 				return;
 			}
-			if (_this.history == 1) {
-				console.log(articles);
-				const readerProps = window.localStorage.getItem("readerProps");
-				const isPageReader = readerProps !== "text";
-				const url = isPageReader
-					? `./newReader/article?id=${articles[0].article_id}&novelId=${this.uid}`
-					: `./article_rich?id=${articles[0].article_id}`;
-				uni.navigateTo({
-					url
-				})
+			const articles = this.articles.filter(isReaderDownloadable);
+			const article = articles.find(item => Number(item.article_chapter) === Number(this.history)) || articles[0];
+			if (!article) {
+				uni.showToast({ title: this.$t('reader.book.noChaptersInBook'), icon: 'none' });
 				return;
-			} else {
-				let toId = this.articles[0].article_id;
-				articles.forEach(item => {
-					if (item.article_chapter == _this.history) {
-						toId = item.article_id
-						return;
-					}
-				})
-				const readerProps = window.localStorage.getItem("readerProps");
-				const isPageReader = readerProps !== "text";
-				const url = isPageReader
-					? `./newReader/article?id=${toId}&novelId=${this.uid}`
-					: `./article_rich?id=${toId}`;
-				uni.navigateTo({
-					url
-				})
 			}
+			uni.navigateTo({ url: buildReaderUrl(getReaderMode(), { articleId: article.article_id, novelId: this.uid }) });
 		},
 		showDescription(content) {
 			uni.showModal({
@@ -1231,53 +1208,24 @@ export default {
 			})
 		},
 		async loadCloudReadingProgress() {
-			let tk = JSON.parse(window.localStorage.getItem('token'));
-			if (tk) tk = tk.tk;
-			if (!tk) return;
-			
+			const { userId, token } = onlineSession();
+			const local = await getLocalReadingProgress(this.uid).catch(() => null);
+			this.history = local?.article_chapter || 0;
+			if (!token || isOffline()) return;
 			try {
 				const res = await axios.get(this.$baseUrl + '/library/reading_progress', {
-					params: {
-						novel_id: this.uid
-					},
-					headers: {
-						'Content-Type': 'application/json',
-						'Authorization': 'Bearer ' + tk
-					}
+					params: { novel_id: this.uid }, timeout: 6500,
+					headers: { Authorization: 'Bearer ' + token }
 				});
-				
-				if (Array.isArray(res.data) && res.data.length > 0) {
-					const progress = res.data[0] || {};
-					if (progress.last_article_chapter !== null && progress.last_article_chapter !== undefined) {
-						this.history = progress.last_article_chapter;
-						window.localStorage.setItem("ReaderHistory_" + this.uid, String(progress.last_article_chapter));
-					}
-					if (progress.last_page_idx !== null && progress.last_page_idx !== undefined) {
-						window.localStorage.setItem("ReaderHistoryPage_" + this.uid, String(progress.last_page_idx));
-					}
-				}
-			} catch (e) {}
+				if (userId !== localAccountId()) return;
+				await rememberCloudReadingProgress(userId, this.uid, res.data?.[0]);
+				const progress = await getLocalReadingProgress(this.uid, userId);
+				this.history = progress?.article_chapter || this.history;
+			} catch (_) {}
 		},
 		addReaderHistory(bookInfo) {
-			let readerHistory = JSON.parse(window.localStorage.getItem("loghomeReaderHistory")) || [];
-			readerHistory = readerHistory.filter(item => item && item.novel_id != bookInfo.novel_id);
-			readerHistory.push(bookInfo);
-			window.localStorage.setItem("loghomeReaderHistory", JSON.stringify(readerHistory));
-			
-			let tk = JSON.parse(window.localStorage.getItem('token'));
-			if (tk) tk = tk.tk;
-			if (tk) {
-				axios.post(
-					this.$baseUrl + '/library/update_reading_progress',
-					{ novel_id: bookInfo.novel_id },
-					{
-						headers: {
-							'Content-Type': 'application/json',
-							'Authorization': 'Bearer ' + tk
-						}
-					},
-				).catch(() => {});
-			}
+			const history = readAccountSnapshot('history', localAccountId(), []);
+			writeAccountSnapshot('history', [bookInfo, ...history.filter(book => book && Number(book.novel_id) !== Number(bookInfo.novel_id))]);
 		},
 		getWorlds() {
 			// 获取关联世界
@@ -1387,8 +1335,7 @@ export default {
 		},
 		async getBookInfo() {
 			try {
-				let res = await axios.get(this.$baseUrl + '/library/get_novel_by_id?id=' + this.uid, {})
-				return res.data[0];
+				return await getReaderNovel(this.$baseUrl, this.uid);
 			} catch (error) {
 				uni.showToast({
 					title: error.toString(),
@@ -1488,7 +1435,7 @@ export default {
 		this.uid = this.options.id;
 
 		// 站内来源埋点：每次进入详情页上报一次入口来源，供作者「数据来源」分析
-		if (!this._sourceReported && this.uid) {
+		if (!this._sourceReported && this.uid && !isOffline()) {
 			this._sourceReported = true;
 			const from = (this.options && this.options.from) || 'other';
 			axios.post(this.$baseUrl + '/articles/report_book_source', {
@@ -1531,12 +1478,12 @@ export default {
 			try {
 				this.bookInfo = bookInfo;
 				this.applyPageSystemUiStyle(undefined, undefined, true);
-				await this.getCollaborativeAuthors();
+				if (!isOffline()) this.getCollaborativeAuthors();
 
 				uni.setNavigationBarTitle({
 					title: this.$t('reader.book.bookDetails')
 				});
-				this.checkNovelRank();
+				if (!isOffline()) this.checkNovelRank();
 				this.addReaderHistory(bookInfo);
 				await this.loadCloudReadingProgress();
 			} finally {
@@ -1545,23 +1492,16 @@ export default {
 			}
 		}
 
-		this.getNices();
-		this.getCommentNum();
-		this.get_novel_pics();
-		this.getNovelTags();
-		this.getNovelActivityNews();
-		this.getPopularityStatus();
-		this.getFansStatistics();
-		this.getWorlds();
-
-		//本地阅读记录管理
-		let readingHistory = window.localStorage.getItem("ReaderHistory_" + this.uid);
-		if (readingHistory != null) {
-			this.history = readingHistory;
-		} else {
-
+		if (!isOffline()) {
+			this.getNices();
+			this.getCommentNum();
+			this.get_novel_pics();
+			this.getNovelTags();
+			this.getNovelActivityNews();
+			this.getPopularityStatus();
+			this.getFansStatistics();
+			this.getWorlds();
 		}
-
 		if (JSON.stringify(option) == "{}") {
 			uni.showToast({
 				title: "undefined",
@@ -1571,8 +1511,11 @@ export default {
 			return;
 		}
 
-		axios.get(this.$baseUrl + '/library/get_articles?id=' + this.uid, {}).then((res) => {
-			_this.articles = res.data;
+		const catalogRequest = isOffline()
+			? getLocalReaderArticles(this.uid).catch(() => [])
+			: getReaderCatalog(this.$baseUrl, this.uid);
+		catalogRequest.then((articles) => {
+			_this.articles = articles;
 			console.log("articles", _this.articles);
 			// console.log(this.articles);
 			if (_this.articles.length != 0) {
@@ -1587,13 +1530,13 @@ export default {
 
 				//处理进度条动画
 				setTimeout(() => {
-					_this.$refs.processBar.$el.style.width = Math.min(_this.historyShown / _this
-						.articleLength * 100, 100) + '%';
+					const bar = _this.$refs.processBar?.$el;
+					if (bar) bar.style.width = Math.min(_this.historyShown / _this.articleLength * 100, 100) + '%';
 				}, 500)
 
-				axios.get(this.$baseUrl + '/articles/get_article?id=' + _this.progressArticle.article_id, {})
-					.then((res) => {
-						_this.progressArticle = res.data[0];
+				getReaderArticle(this.$baseUrl, _this.progressArticle.article_id)
+					.then((article) => {
+						if (article) _this.progressArticle = article;
 						// console.log(_this.progressArticle)
 					}).catch(function (error) {
 						_this.progressArticle = {
@@ -1614,9 +1557,14 @@ export default {
 				duration: 2000
 			});
 		})
+		let _this = this;
+		if (isOffline()) {
+			this.isInBookcase = readAccountSnapshot('favorites', localAccountId(), [])
+				.some(book => Number(book.novel_id) === Number(this.uid));
+			return;
+		}
 		let tk = JSON.parse(window.localStorage.getItem('token'));
 		if (tk) tk = tk.tk;
-		let _this = this;
 		axios.get(this.$baseUrl + '/bookcase/get_likes_of', {
 			headers: {
 				'Content-Type': 'application/json', //设置请求头请求格式为JSON

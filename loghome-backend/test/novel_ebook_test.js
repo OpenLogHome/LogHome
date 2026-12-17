@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
+const axios = require('axios');
 const sharp = require('sharp');
 const { createNovelEbook } = require('../bin/novelEbook');
 
@@ -87,6 +88,64 @@ test('站内图片嵌入并复用，外部、凭证和非标准端口 URL 不触
 	const chapter = files.get('OEBPS/chapter-1.xhtml').toString();
 	assert.equal((chapter.match(/<img /g) || []).length, 2);
 	assert.match(chapter, /\[图片\] http:\/\/127\.0\.0\.1\/private/);
+});
+
+test('PDF 和 EPUB 通过站内存储及 CDN 下载并嵌入插图', async (t) => {
+	const png = await sharp({ create: { width: 48, height: 32, channels: 3, background: '#db7' } }).png().toBuffer();
+	const storage = 'https://storage.codesocean.top/api/resource/get/123456';
+	const legacy = 'https://img.codesocean.top/image/654321';
+	const cdn = 'https://oceanstorage-upyun.codesocean.top';
+	const redirects = new Map([
+		[storage, { status: 302, location: `${cdn}/123456.png` }],
+		[legacy, { status: 301, location: '/img/654321.png' }],
+		['https://img.codesocean.top/img/654321.png', { status: 307, location: `${cdn}/654321.png` }],
+	]);
+	const get = t.mock.method(axios, 'get', async (url, options) => {
+		assert.equal(options.maxRedirects, 0);
+		const redirect = redirects.get(url);
+		if (redirect) {
+			assert.equal(options.validateStatus(redirect.status), true);
+			return { status: redirect.status, headers: { location: redirect.location } };
+		}
+		assert.ok([`${cdn}/123456.png`, `${cdn}/654321.png`].includes(url), url);
+		return { status: 200, data: png };
+	});
+	const articles = [{ title: '插图', content: JSON.stringify([
+		{ type: 'text', value: '图前' },
+		{ type: 'image', img: storage.replace('https:', 'http:') },
+		{ type: 'image', img: `${storage}#preview` },
+		{ type: 'image', img: legacy },
+		{ type: 'text', value: '图后' },
+	]) }];
+	const epub = await createNovelEbook({ novel, articles, format: 'epub' });
+	const files = readZip(epub);
+	const chapter = files.get('OEBPS/chapter-1.xhtml').toString();
+	assert.match(chapter, /图前.*src="images\/image-1\.jpg".*src="images\/image-1\.jpg".*src="images\/image-2\.jpg".*图后/s);
+	assert.equal((await sharp(files.get('OEBPS/images/image-1.jpg')).metadata()).format, 'jpeg');
+	assert.equal((await sharp(files.get('OEBPS/images/image-2.jpg')).metadata()).format, 'jpeg');
+	assert.doesNotMatch(chapter, /\[图片\]/);
+	const pdf = await createNovelEbook({ novel, articles, format: 'pdf' });
+	assert.match(pdf.toString('latin1'), /\/Subtype \/Image/);
+	const requests = [storage, `${cdn}/123456.png`, legacy, 'https://img.codesocean.top/img/654321.png', `${cdn}/654321.png`];
+	assert.deepEqual(get.mock.calls.map(call => call.arguments[0]), [...requests, ...requests]);
+});
+
+test('图片下载跳转到其他站点或超过跳转上限时保留原链接', async (t) => {
+	const storage = 'https://storage.codesocean.top/api/resource/get/123456';
+	const legacy = 'https://img.codesocean.top/image/654321';
+	const unrelatedPath = 'https://storage.codesocean.top/api/resource/upload';
+	const get = t.mock.method(axios, 'get', async (url) => {
+		if (url === storage) return { status: 302, headers: { location: 'https://example.com/image.png' } };
+		const hop = Number(new URL(url).searchParams.get('hop'));
+		return { status: 302, headers: { location: `${legacy}?hop=${hop + 1}` } };
+	});
+	const content = [storage, legacy, unrelatedPath].map(img => ({ type: 'image', img }));
+	const ebook = await createNovelEbook({ novel, format: 'epub', articles: [{ title: '插图', content }] });
+	const chapter = readZip(ebook).get('OEBPS/chapter-1.xhtml').toString();
+	assert.doesNotMatch(chapter, /<img /);
+	assert.equal((chapter.match(/\[图片\]/g) || []).length, 3);
+	assert.ok(chapter.includes(`[图片] ${storage}`));
+	assert.deepEqual(get.mock.calls.map(call => call.arguments[0]), [storage, legacy, ...[1, 2, 3].map(hop => `${legacy}?hop=${hop}`)]);
 });
 
 test('图片失败不会中断 EPUB，图片网址以正文保留', async () => {

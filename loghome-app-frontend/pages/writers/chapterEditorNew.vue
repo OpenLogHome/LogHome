@@ -276,13 +276,57 @@
           :key="capsule.id"
           class="statusCapsule"
           :class="capsule.className"
+          :role="capsule.id === 'offlineStatus' ? 'status' : undefined"
+          :title="capsule.id === 'offlineStatus' ? offlineCapsuleFullText : undefined"
         >
-          <template v-if="capsule.id === 'wordCount'">
+          <template v-if="capsule.id === 'offlineStatus'">
+            <i
+              v-if="offlineCapsuleIconClass"
+              class="statusCapsuleIcon offlineStatusIcon"
+              :class="offlineCapsuleIconClass"
+            ></i>
+            <span class="offlineStatusText">{{ offlineCapsuleShortText }}</span>
+            <button
+              v-if="canShowOfflineSyncAction"
+              class="statusCapsuleAction"
+              type="button"
+              tabindex="-1"
+              :disabled="offlineSyncing || ($offlineState && $offlineState.status === 'offline')"
+              :title="$t(offlineConflict && chapterId > 0 ? 'offline.reviewDraft' : 'offline.syncDraft')"
+              :aria-label="$t(offlineConflict && chapterId > 0 ? 'offline.reviewDraft' : 'offline.syncDraft')"
+              @touchstart.stop
+              @mousedown.stop.prevent
+              @click.stop="handleOfflineCapsuleSyncClick"
+            >
+              {{ $t(offlineConflict && chapterId > 0 ? 'offline.capsule.review' : 'offline.capsule.sync') }}
+            </button>
+            <button
+              v-if="offlineConflict && chapterId > 0"
+              class="statusCapsuleAction secondary"
+              type="button"
+              tabindex="-1"
+              :disabled="offlineSyncing"
+              :title="$t('offline.copyDraft')"
+              :aria-label="$t('offline.copyDraft')"
+              @touchstart.stop
+              @mousedown.stop.prevent
+              @click.stop="copyOfflineConflict"
+            >
+              {{ $t('offline.capsule.copy') }}
+            </button>
+          </template>
+          <template v-else-if="capsule.id === 'wordCount'">
             {{ textCount }}&nbsp;{{ $t('writer.chapter.wordCount') }} | {{ imageCount }}&nbsp;{{ $t('writer.chapter.imageCount') }}
             <!-- <span class="editorRole" v-if="editorRoleText">{{ editorRoleText }}</span> -->
           </template>
           <template v-else-if="capsule.id === 'sync'">
+            <i
+              v-if="syncCapsuleIconClass"
+              class="statusCapsuleIcon syncStatusIcon"
+              :class="syncCapsuleIconClass"
+            ></i>
             <complete-icon
+              v-show="!syncCapsuleIconClass"
               ref="completeIcon"
               class="statusCapsuleIcon syncStatusIcon"
             ></complete-icon>
@@ -681,6 +725,16 @@ import { storeReaderPreview } from "../../common/reader-preview.js";
 import { readerPreviewParentOrigin, sendReaderPreview } from "../../common/reader-preview-bridge.js";
 import { getServerTime } from "../../lib/utils.js";
 import { writerArticleDB } from "../../lib/db.js";
+import { isOffline, isConnectivityError, supportsOfflineSync } from "../../lib/connectivity.js";
+import { localAccountId } from "../../lib/offlineSession.js";
+import {
+  getLegacyWriterDraft, getWriterSnapshot, saveWriterSnapshot, getOfflineDraft,
+  saveOfflineDraft, acknowledgeOfflineDraft, createOfflineDraft, writerBaseVersion,
+  writerSessionMatches, beginOfflineDraftCreation, withOfflineDraftSyncLock,
+  acknowledgeOfflineWriterRevision, adoptCreatedOfflineDraft, compareOfflineDraft,
+  flagOfflineDraftConflict, removeOfflineDraft, resetOfflineDraftCreation,
+  sameWriterContent, notifyOfflineDraftsChanged, offlineDraftChoiceMatches,
+} from "../../lib/offlineWriter.js";
 import { createTreeExpReporter } from "../../lib/treeExpReporter.js";
 import {
   countInsertedCharacters,
@@ -1177,6 +1231,11 @@ const DEFAULT_SETTINGS = {
 
 const DEFAULT_CONTENT = stringifyLegacyContent([{ type: "text", value: "" }]);
 const INPUT_SYNC_DELAY_MS = 350;
+const OFFLINE_SYNC_RETRY_MS = 15000;
+const OFFLINE_SYNC_UNAVAILABLE_RETRY_MS = 60 * 1000;
+const OFFLINE_AUTO_SYNC_IDLE_MS = 2000;
+const OFFLINE_FALLBACK_RECONNECT_ATTEMPTS = 3;
+const SERVER_TIME_CACHE_TTL_MS = 60 * 1000;
 const EDIT_LOCK_HEARTBEAT_MS = 30 * 1000;
 const HEADER_GESTURE_MOVE_THRESHOLD_PX = 12;
 const HEADER_DRAG_FOLLOW_TIME_MS = 24;
@@ -1742,10 +1801,24 @@ export default {
       documentOnPress: false,
       inputSyncTimer: undefined,
       syncTaskPromise: null,
+      syncTaskQueued: false,
       pauseSyncPromise: null,
       finalizeLeavePromise: null,
       leaveFinalized: false,
       publishHandoffActive: false,
+      localEditing: false,
+      offlineSyncing: false,
+      offlineSyncRetryTimer: null,
+      offlineAutoSyncTimer: null,
+      offlineSyncRetryAttempts: 0,
+      lastLocalDraftRevision: 0,
+      quietOfflineBackupDraft: null,
+      serverTimeOffsetMs: 0,
+      serverTimeSyncedAt: 0,
+      offlineConflict: false,
+      offlineSaveState: "",
+      offlineBaseVersion: "",
+      offlineInitError: false,
       publishCompletionApplied: false,
       aiAssistantOpen: false,
       isHandlingBrowserBack: false,
@@ -1769,6 +1842,7 @@ export default {
       titleInputHasSelection: false,
       pendingTitleInsertion: false,
       titleNeedsStatusCapsuleClearance: false,
+      measuredTopBarClearancePx: 0,
       titleSelectionCaptureTimer: undefined,
       titleSelectionRestoreTimer: undefined,
       titleSelectionRestoreUntil: 0,
@@ -1857,6 +1931,7 @@ export default {
       };
     },
     canPublishArticle() {
+      if (this.localEditing || this.offlineInitError) return false;
       return !!(this.editorAccess && this.editorAccess.can_publish === true);
     },
     isRealtimeCollaboration() {
@@ -1937,10 +2012,158 @@ export default {
       }
       return "";
     },
+    showOfflineStatusCapsule() {
+      return Boolean(this.localEditing || this.offlineInitError);
+    },
+    canShowOfflineSyncAction() {
+      return Boolean(
+        this.localEditing &&
+          (!this.$offlineState || this.$offlineState.status !== "offline")
+      );
+    },
+    offlineStatusTone() {
+      if (
+        this.offlineInitError ||
+        this.offlineConflict ||
+        [
+          "offline.storageError",
+          "offline.signInToSync",
+          "offline.draftPermission",
+          "offline.syncFailed",
+        ].includes(this.offlineSaveState)
+      ) {
+        return "warning";
+      }
+      if (
+        this.offlineSyncing ||
+        this.offlineSaveState === "offline.syncing" ||
+        this.offlineSaveState === "offline.saving"
+      ) {
+        return "progress";
+      }
+      return "info";
+    },
+    offlineCapsuleIconClass() {
+      if (
+        this.offlineSyncing ||
+        this.offlineSaveState === "offline.syncing" ||
+        this.offlineSaveState === "offline.saving"
+      ) {
+        return "el-icon-loading";
+      }
+      if (
+        this.offlineInitError ||
+        this.offlineConflict ||
+        [
+          "offline.storageError",
+          "offline.signInToSync",
+          "offline.draftPermission",
+          "offline.syncFailed",
+          "offline.syncUnavailable",
+        ].includes(this.offlineSaveState)
+      ) {
+        return "el-icon-warning-outline";
+      }
+      if (this.offlineSaveState === "offline.draftLocked") {
+        return "el-icon-lock";
+      }
+      return "el-icon-edit-outline";
+    },
+    offlineCapsuleFullText() {
+      return this.$t(
+        this.offlineInitError
+          ? "offline.draftUnavailable"
+          : this.offlineSaveState || "offline.localEditing"
+      );
+    },
+    offlineCapsuleShortText() {
+      if (this.offlineInitError) {
+        return this.$t("offline.capsule.unavailable");
+      }
+      if (this.offlineSyncing || this.offlineSaveState === "offline.syncing") {
+        return this.$t("offline.syncing");
+      }
+      switch (this.offlineSaveState) {
+        case "offline.saving":
+          return this.$t("offline.capsule.saving");
+        case "offline.draftPending":
+          return this.$t(
+            this.$offlineState?.status === "offline"
+              ? "offline.capsule.savedOffline"
+              : "offline.pendingShort"
+          );
+        case "offline.draftConflict":
+        case "offline.draftBaseMissing":
+          return this.$t("offline.capsule.conflict");
+        case "offline.draftLocked":
+          return this.$t("offline.capsule.locked");
+        case "offline.draftPermission":
+          return this.$t("offline.capsule.permission");
+        case "offline.signInToSync":
+          return this.$t("offline.capsule.signIn");
+        case "offline.syncFailed":
+          return this.$t("offline.capsule.syncFailed");
+        case "offline.syncUnavailable":
+          return this.$t("offline.capsule.syncUnavailable");
+        case "offline.storageError":
+          return this.$t("offline.capsule.storageError");
+        default:
+          return this.$t("offline.localEditing");
+      }
+    },
+    offlineCapsuleLayoutKey() {
+      return [
+        this.showOfflineStatusCapsule,
+        this.offlineCapsuleShortText,
+        this.canShowOfflineSyncAction,
+        this.offlineConflict,
+      ].join("|");
+    },
+    syncCapsuleIconClass() {
+      if (this.isRealtimeCollaboration) {
+        if (this.collaborationStatus === "authentication_failed") {
+          return "el-icon-warning-outline";
+        }
+        if (this.collaborationUnsyncedChanges > 0) {
+          return "el-icon-loading";
+        }
+        if (this.collaborationStatus !== "connected") {
+          return "el-icon-refresh";
+        }
+        return "";
+      }
+      if (this.lockState === "lost") {
+        return "el-icon-warning-outline";
+      }
+      if (this.lockState === "reconnecting") {
+        return "el-icon-refresh";
+      }
+      const syncState = this.getSyncState();
+      if (syncState && syncState.status === "pending" && syncState.last_error) {
+        return "el-icon-warning-outline";
+      }
+      return "";
+    },
     visibleStatusCapsules() {
-      return normalizeStatusCapsuleIds(this.writerSettings.statusCapsuleIds)
+      const configured = normalizeStatusCapsuleIds(this.writerSettings.statusCapsuleIds)
+        .filter((id) => id !== "sync" || !this.showOfflineStatusCapsule)
         .map((id) => STATUS_CAPSULE_DEFINITIONS[id])
         .filter(Boolean);
+      if (!this.showOfflineStatusCapsule) {
+        return configured;
+      }
+      return [
+        {
+          id: "offlineStatus",
+          className: [
+            "offlineStatusCapsule",
+            this.offlineStatusTone ? `is-${this.offlineStatusTone}` : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        },
+        ...configured,
+      ];
     },
     findReplaceStatusText() {
       if (!this.findReplaceQuery) {
@@ -2077,9 +2300,13 @@ export default {
       return this.getStatusCapsuleCounterOffset(this.headerOffset);
     },
     statusCapsuleTopClearance() {
-      return this.titleNeedsStatusCapsuleClearance
-        ? toResponsivePixelNumber(72)
-        : 0;
+      if (!this.titleNeedsStatusCapsuleClearance) {
+        return 0;
+      }
+      return Math.max(
+        toResponsivePixelNumber(72),
+        Number(this.measuredTopBarClearancePx || 0)
+      );
     },
     maxHeaderOffset() {
       return Math.max(
@@ -2202,6 +2429,11 @@ export default {
       },
     },
     "editorAccess.access_role"() {
+      this.$nextTick(() => {
+        this.scheduleTitleCapsuleClearanceUpdate();
+      });
+    },
+    offlineCapsuleLayoutKey() {
       this.$nextTick(() => {
         this.scheduleTitleCapsuleClearanceUpdate();
       });
@@ -2362,6 +2594,10 @@ export default {
       this.saveInterval = undefined;
       clearTimeout(this.inputSyncTimer);
       this.inputSyncTimer = undefined;
+      clearTimeout(this.offlineSyncRetryTimer);
+      this.offlineSyncRetryTimer = null;
+      clearTimeout(this.offlineAutoSyncTimer);
+      this.offlineAutoSyncTimer = null;
     },
     shouldSuppressEditorSyncForCompletedPublish() {
       const marker = this.readPublishCompletionMarker();
@@ -2444,7 +2680,7 @@ export default {
     },
     resolveCurrentUserId() {
       const token = this.getTokenInfo();
-      this.currentUserId = token && token.id ? Number(token.id) : 0;
+      this.currentUserId = token && token.id ? Number(token.id) : localAccountId();
       return this.currentUserId;
     },
     generateEditSessionId() {
@@ -3261,14 +3497,24 @@ export default {
         return;
       }
 
+      const inputRect = titleInput.getBoundingClientRect();
+      const capsuleRect = topBar.getBoundingClientRect();
+      const singleRowLimit = toResponsivePixelNumber(76);
+      const isMultiRow = capsuleRect.height > singleRowLimit;
+      this.measuredTopBarClearancePx = Math.ceil(
+        capsuleRect.height + toResponsivePixelNumber(16)
+      );
+
       const title = String(this.article.title || "").trim();
-      if (!title) {
+      if (!title && !isMultiRow) {
         this.titleNeedsStatusCapsuleClearance = false;
         return;
       }
+      if (isMultiRow) {
+        this.titleNeedsStatusCapsuleClearance = true;
+        return;
+      }
 
-      const inputRect = titleInput.getBoundingClientRect();
-      const capsuleRect = topBar.getBoundingClientRect();
       const safetyGap = toResponsivePixelNumber(16);
       const availableWidth = capsuleRect.left - inputRect.left - safetyGap;
       const titleWidth = this.measureTitleTextWidth(titleInput);
@@ -3327,9 +3573,48 @@ export default {
         lastError,
       });
     },
+    parseFormattedServerTime(value) {
+      const match = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(
+        String(value || "").trim()
+      );
+      if (!match) {
+        return Number.NaN;
+      }
+      return new Date(
+        Number(match[1]),
+        Number(match[2]) - 1,
+        Number(match[3]),
+        Number(match[4]),
+        Number(match[5]),
+        Number(match[6])
+      ).getTime();
+    },
     async getCurrentSyncTime() {
-      const serverTime = await getServerTime();
-      return serverTime || buildClientSyncTime();
+      if (this.localEditing || this.$offlineState?.status === "offline") {
+        return buildClientSyncTime();
+      }
+      const cacheTtl =
+        typeof SERVER_TIME_CACHE_TTL_MS === "number"
+          ? SERVER_TIME_CACHE_TTL_MS
+          : 60000;
+      if (
+        this.serverTimeSyncedAt &&
+        Date.now() - Number(this.serverTimeSyncedAt) < cacheTtl
+      ) {
+        return buildClientSyncTime(
+          new Date(Date.now() + Number(this.serverTimeOffsetMs || 0))
+        );
+      }
+      const serverTime = await getServerTime({ timeout: 3500 });
+      if (serverTime) {
+        const parsedMs = this.parseFormattedServerTime(serverTime);
+        if (Number.isFinite(parsedMs)) {
+          this.serverTimeOffsetMs = parsedMs - Date.now();
+          this.serverTimeSyncedAt = Date.now();
+        }
+        return serverTime;
+      }
+      return buildClientSyncTime();
     },
     scheduleInputSync() {
       if (this.isRealtimeCollaboration || this.publishHandoffActive) {
@@ -3339,6 +3624,13 @@ export default {
         return;
       }
 
+      if (this.localEditing && !this.offlineConflict && !this.offlineSyncing) {
+        this.offlineSaveState = "offline.saving";
+        this.refreshSaveNotifyText();
+      }
+      if (this.localEditing && !this.offlineConflict) {
+        this.scheduleOfflineAutoSync();
+      }
       clearTimeout(this.inputSyncTimer);
       this.inputSyncTimer = setTimeout(() => {
         this.flushDraftToCloud({
@@ -3359,11 +3651,12 @@ export default {
       }
 
       this.startSaveNotifyTimer();
-      this.startWritingTimer();
+      if (!this.localEditing) this.startWritingTimer();
       if (this.loadComplete) {
         if (!this.isRealtimeCollaboration) {
           this.startLocalSaveTimer();
-          this.claimEditLock();
+          if (this.localEditing) this.syncOfflineDraft();
+          else this.claimEditLock();
         }
       }
     },
@@ -3536,7 +3829,7 @@ export default {
         document.visibilityState !== "hidden";
     },
     async claimEditLock(options = {}) {
-      if (!this.canMaintainEditLock()) return false;
+      if ((this.localEditing && !options.offlineSync) || !this.canMaintainEditLock()) return false;
       if (this._editLockClaimPromise) return this._editLockClaimPromise;
       const pending = this.requestEditLock(options);
       this._editLockClaimPromise = pending;
@@ -3556,8 +3849,10 @@ export default {
           {
             article_id: this.chapterId,
             session_id: this.editSessionId,
+            ...(options.offlineSync ? { if_available: true } : {}),
           },
           {
+            timeout: 8000,
             headers: {
               "Content-Type": "application/json",
               Authorization: "Bearer " + tk,
@@ -3649,6 +3944,7 @@ export default {
             session_id: this.editSessionId,
           },
           {
+            timeout: 8000,
             headers: {
               "Content-Type": "application/json",
               Authorization: "Bearer " + tk,
@@ -3736,6 +4032,10 @@ export default {
         return;
       }
 
+      if (this.localEditing || this.$offlineState?.status === "offline") {
+        await this.persistOfflineDraft();
+        return;
+      }
       const currentSyncTime = await this.getCurrentSyncTime();
       if (!currentSyncTime) {
         return;
@@ -3750,7 +4050,7 @@ export default {
       }
 
       this.pauseSyncPromise = (async () => {
-        await this.stopWritingTimer();
+        const reporting = this.stopWritingTimer();
         this.clearLockReconnectTimer();
         this.stopLockHeartbeat();
         this.stopSaveNotifyTimer();
@@ -3765,6 +4065,8 @@ export default {
           return;
         }
         await this.persistPauseSnapshot();
+        if (!this.localEditing && this.$offlineState?.status !== "offline") await reporting;
+        else reporting.catch(() => {});
       })();
 
       try {
@@ -3802,7 +4104,7 @@ export default {
         }
         if (this.isRealtimeCollaboration) {
           await this.destroyRealtimeCollaboration();
-        } else {
+        } else if (!this.localEditing || this.lockState === "active") {
           await this.releaseEditLock();
         }
       })();
@@ -3814,6 +4116,11 @@ export default {
       }
     },
     handleLockConflict(lockInfo) {
+      if (this.localEditing) {
+        this.lockState = "lost";
+        this.offlineSaveState = "offline.draftLocked";
+        return;
+      }
       if (this.lockState === "lost") {
         return;
       }
@@ -3835,6 +4142,7 @@ export default {
     async executeSyncTask(task, waitForBusy = false) {
       if (this.syncTaskPromise) {
         if (!waitForBusy) {
+          this.syncTaskQueued = true;
           return;
         }
         try {
@@ -3843,18 +4151,80 @@ export default {
       }
 
       if (this.syncTaskPromise && !waitForBusy) {
+        this.syncTaskQueued = true;
         return;
       }
 
+      this.syncTaskQueued = false;
       this.syncTaskPromise = (async () => {
         try {
           await task();
         } finally {
           this.syncTaskPromise = null;
+          if (
+            this.syncTaskQueued &&
+            !this.publishHandoffActive &&
+            !this.leaveFinalized &&
+            this.loadComplete &&
+            (this.hasNewInput || this.hasPendingSync())
+          ) {
+            this.syncTaskQueued = false;
+            this.scheduleInputSync();
+          }
         }
       })();
 
       return this.syncTaskPromise;
+    },
+    shouldEscalateTransientErrorToLocalEditing() {
+      if (!this.$offlineState) return false;
+      if (this.$offlineState.status === "offline") return true;
+      const threshold =
+        typeof OFFLINE_FALLBACK_RECONNECT_ATTEMPTS === "number"
+          ? OFFLINE_FALLBACK_RECONNECT_ATTEMPTS
+          : 3;
+      return (
+        this.$offlineState.status === "unreachable" &&
+        Number(this.lockReconnectAttempts || 0) >= threshold
+      );
+    },
+    async saveQuietOfflineBackup() {
+      if (
+        !this.$offlineState ||
+        !this.loadComplete ||
+        this.isRealtimeCollaboration ||
+        this.chapterId <= 0 ||
+        !this.currentUserId ||
+        this.currentUserId !== localAccountId()
+      ) {
+        return null;
+      }
+      this.normalizeCurrentArticleContentForStorage();
+      try {
+        const draft = await saveOfflineDraft(
+          this.currentUserId,
+          { ...this.article },
+          { baseVersion: this.offlineBaseVersion }
+        );
+        if (draft) {
+          this.quietOfflineBackupDraft = draft;
+          this.lastLocalDraftRevision =
+            draft.updated_at || this.lastLocalDraftRevision || 0;
+        }
+        return draft;
+      } catch (_) {
+        return null;
+      }
+    },
+    async clearQuietOfflineBackup() {
+      const backup = this.quietOfflineBackupDraft;
+      if (!backup) return;
+      this.quietOfflineBackupDraft = null;
+      try {
+        if (await acknowledgeOfflineDraft(backup)) {
+          notifyOfflineDraftsChanged(backup.user_id, [backup.novel_id]);
+        }
+      } catch (_) {}
     },
     async flushDraftToCloud({
       isFastSave = true,
@@ -3875,6 +4245,10 @@ export default {
           return;
         }
 
+        if (this.localEditing || this.$offlineState?.status === "offline") {
+          if (hasPendingBeforeSync) await this.persistOfflineDraft();
+          return;
+        }
         const currentServerTime = await this.getCurrentSyncTime();
         if (!currentServerTime) {
           return;
@@ -3887,6 +4261,7 @@ export default {
             await this.saveLocalArticle(currentServerTime);
           }
           this.markSyncInvalidated(currentServerTime, "lock_lost");
+          this.refreshSaveNotifyText();
           return;
         }
 
@@ -3896,7 +4271,12 @@ export default {
           } else {
             await this.saveLocalArticle(currentServerTime);
           }
+          await this.saveQuietOfflineBackup();
           this.markSyncPending(currentServerTime, "lock_reconnecting");
+          this.refreshSaveNotifyText();
+          if (this.shouldEscalateTransientErrorToLocalEditing()) {
+            await this.persistOfflineDraft();
+          }
           return;
         }
 
@@ -4144,6 +4524,7 @@ export default {
       return {
         ...article,
         article_id: Number(article.article_id || this.chapterId),
+        novel_id: Number(article.novel_id || article.novel_info?.novel_id || this.chapterNovelId) || 0,
         title: article.title || "",
         content: article.content || DEFAULT_CONTENT,
         novel_info: article.novel_info || {},
@@ -5566,6 +5947,7 @@ export default {
       return axios.get(
         this.$baseUrl + "/essays/get_article_writer?id=" + this.chapterId,
         {
+          timeout: 8000,
           headers: {
             "Content-Type": "application/json",
             Authorization: "Bearer " + tk,
@@ -5578,6 +5960,7 @@ export default {
       return axios.get(
         this.$baseUrl + "/essays/get_article?id=" + this.chapterId,
         {
+          timeout: 8000,
           headers: {
             "Content-Type": "application/json",
             Authorization: "Bearer " + tk,
@@ -5607,37 +5990,53 @@ export default {
       currentServerTime,
       isFastSave = false,
       isForce = false,
-      snapshotVersion = this.contentVersion
+      snapshotVersion = this.contentVersion,
+      baseWriter = null,
+      articleOverride = null
     ) {
       if (this.publishHandoffActive || this.shouldSuppressEditorSyncForCompletedPublish()) {
         return null;
       }
 
-      this.normalizeCurrentArticleContentForStorage();
+      if (!articleOverride) {
+        this.normalizeCurrentArticleContentForStorage();
+      }
       this.lastUploadTime = new Date();
       let tk = this.getAuthToken();
+      const sentArticle = articleOverride
+        ? {
+            ...this.article,
+            ...articleOverride,
+            content: normalizeLegacyContentForStorage(articleOverride.content),
+          }
+        : { ...this.article };
 
       try {
         const response = await axios.post(
           this.$baseUrl + "/essays/upload_article_writer",
           {
             article_id: this.chapterId,
-            title: this.article.title,
-            content: this.article.content,
+            title: sentArticle.title,
+            content: sentArticle.content,
             create_time: currentServerTime,
-            novel_id: this.article.novel_info.novel_id || this.article.novel_id,
+            novel_id:
+              sentArticle.novel_id ||
+              (this.article.novel_info && this.article.novel_info.novel_id) ||
+              this.article.novel_id,
             is_fast_save: isFastSave,
             is_force: isForce,
+            ...(baseWriter ? { base_writer: baseWriter } : {}),
             edit_session_id: this.editSessionId,
           },
           {
+            timeout: 8000,
             headers: {
               "Content-Type": "application/json",
               Authorization: "Bearer " + tk,
             },
           }
         );
-        if (this.publishHandoffActive) return response;
+        if (this.publishHandoffActive || baseWriter) return response;
         const writerSnapshot =
           (response &&
             response.data &&
@@ -5648,12 +6047,19 @@ export default {
             ? response.data
             : {});
 
+        this.offlineBaseVersion = writerBaseVersion({
+          ...sentArticle, content_hash: writerSnapshot.content_hash || "",
+          create_time: writerSnapshot.create_time || currentServerTime,
+          updated_at: writerSnapshot.updated_at,
+        });
+        saveWriterSnapshot(this.currentUserId, sentArticle, this.offlineBaseVersion).catch(() => {});
         if (snapshotVersion >= this.contentVersion) {
           this.hasNewInput = false;
           this.markSyncSynced(
             writerSnapshot.create_time || currentServerTime,
             writerSnapshot.updated_at || ""
           );
+          this.clearQuietOfflineBackup();
           this.updateSaveNotify(false);
         } else {
           this.markSyncPending(currentServerTime);
@@ -5662,6 +6068,21 @@ export default {
         return response;
       } catch (error) {
         if (this.publishHandoffActive) return null;
+        if (baseWriter) throw error;
+        if (this.$offlineState && isConnectivityError(error)) {
+          if (
+            this.$offlineState.status === "offline" ||
+            this.leaveFinalized ||
+            this.shouldEscalateTransientErrorToLocalEditing()
+          ) {
+            await this.persistOfflineDraft();
+            return null;
+          }
+          await this.saveQuietOfflineBackup();
+          this.markSyncPending(currentServerTime, "upload_reconnecting");
+          this.markLockReconnecting(error);
+          return null;
+        }
         if (this.isStaleSessionError(error)) {
           this.handleStaleSessionError(error);
           return null;
@@ -5672,12 +6093,632 @@ export default {
           return null;
         }
         if (this.isRecoverableLockError(error)) {
+          await this.saveQuietOfflineBackup();
           this.markSyncPending(currentServerTime, "upload_reconnecting");
           this.markLockReconnecting(error);
           return null;
         }
         this.markSyncPending(currentServerTime, "upload_failed");
+        this.refreshSaveNotifyText();
         throw error;
+      }
+    },
+    async mountOfflineArticle(draft, snapshot) {
+      try {
+        if (!this.currentUserId || this.currentUserId !== localAccountId()) {
+          this.offlineInitError = true;
+          return;
+        }
+        const legacy = draft ? null : await getLegacyWriterDraft(this.currentUserId, this.chapterId).catch(() => null);
+        const stored = snapshot?.article;
+        if ((!draft && !stored && !legacy) || stored?.collaboration?.mode === "realtime_crdt") {
+          this.offlineInitError = true;
+          return;
+        }
+        const keepLegacy = legacy && (!stored || this.hasPendingSync() ||
+          (!this.getSyncState() && legacy.create_time > (stored.create_time || "")));
+        this.article = this.buildArticle({ ...stored, ...(keepLegacy ? legacy : null), ...draft });
+        this.offlineBaseVersion = draft?.baseVersion ?? snapshot?.baseVersion ?? "";
+        this.lastLocalDraftRevision = Number(draft?.updated_at || 0);
+        this.localEditing = true;
+        this.offlineConflict = Boolean(draft?.conflict);
+        this.offlineSaveState = this.offlineConflict ? this.offlineDraftConflictStatus(draft) :
+          draft ? "offline.draftPending" : "offline.localEditing";
+        this.refreshCounts();
+        this.resetWritingSpeedTracking();
+        this.resetWritingActivityCharacterTracking();
+        this.createEditorFromArticle();
+        this.loadComplete = true;
+        this.startLocalSaveTimer();
+        this.sendCurrentArticleInfo();
+        if (draft && !isOffline()) {
+          this.syncOfflineDraft({ recheckConflict: true, manual: true });
+        }
+      } finally {
+        uni.hideLoading();
+      }
+    },
+    async persistOfflineDraft() {
+      if (!this.loadComplete || this.isRealtimeCollaboration || this.currentUserId !== localAccountId()) return null;
+      this.localEditing = true;
+      this.quietOfflineBackupDraft = null;
+      this.clearLockReconnectTimer();
+      this.stopLockHeartbeat();
+      const version = this.contentVersion;
+      this.normalizeCurrentArticleContentForStorage();
+      try {
+        const draft = await saveOfflineDraft(this.currentUserId, { ...this.article }, { baseVersion: this.offlineBaseVersion });
+        if (draft?.updated_at) {
+          this.lastLocalDraftRevision = draft.updated_at;
+        }
+        if (version === this.contentVersion) this.hasNewInput = false;
+        this.lastSaveTime = new Date();
+        this.offlineSaveState = this.offlineConflict ? this.offlineDraftConflictStatus(draft) : "offline.draftPending";
+        this.refreshSaveNotifyText();
+        if (
+          !this.offlineConflict &&
+          !this.offlineSyncing &&
+          this.$offlineState?.status === "online" &&
+          this.canMaintainEditLock()
+        ) {
+          this.scheduleOfflineAutoSync();
+        }
+        return draft;
+      } catch (_) {
+        this.offlineSaveState = "offline.storageError";
+        this.refreshSaveNotifyText();
+        return null;
+      }
+    },
+    handleOfflineCapsuleSyncClick() {
+      this.syncOfflineDraft({
+        recheckConflict: true,
+        reviewConflict: true,
+        manual: true,
+      });
+    },
+    scheduleOfflineAutoSync(delayMs = null) {
+      clearTimeout(this.offlineAutoSyncTimer);
+      this.offlineAutoSyncTimer = null;
+      if (
+        !this.localEditing ||
+        this.offlineConflict ||
+        !this.$offlineState ||
+        this.$offlineState.status === "offline" ||
+        !this.canMaintainEditLock()
+      ) {
+        return;
+      }
+      const idleThreshold =
+        typeof OFFLINE_AUTO_SYNC_IDLE_MS === "number"
+          ? OFFLINE_AUTO_SYNC_IDLE_MS
+          : 2000;
+      const elapsedSinceInput = Math.max(
+        0,
+        Date.now() - new Date(this.lastInputTime || 0).getTime()
+      );
+      const computedDelay =
+        delayMs != null
+          ? Math.max(250, Number(delayMs))
+          : Math.max(400, idleThreshold - elapsedSinceInput);
+      this.offlineAutoSyncTimer = setTimeout(() => {
+        this.offlineAutoSyncTimer = null;
+        this.syncOfflineDraft({ recheckConflict: false, manual: false });
+      }, computedDelay);
+    },
+    replaceCreatedChapterHistoryUrl(previousId, remoteId) {
+      if (typeof window === "undefined" || !window.history?.replaceState || !window.location) {
+        return;
+      }
+      try {
+        const currentHref = String(window.location.href || "");
+        const updatedHref = currentHref
+          .replace(
+            new RegExp(`([?&]id=)${previousId}(?=&|#|$)`),
+            `$1${remoteId}`
+          )
+          .replace(/([?&])local=1(&|$)/, (_, prefix, suffix) =>
+            suffix === "&" ? prefix : ""
+          );
+        if (updatedHref !== currentHref) {
+          window.history.replaceState(window.history.state, "", updatedHref);
+        }
+      } catch (_) {}
+    },
+    async promoteCreatedOfflineChapter(
+      saved,
+      remoteId,
+      payload,
+      migratedPendingDraft = false
+    ) {
+      const previousId = this.chapterId;
+      const createTime = await this.getCurrentSyncTime();
+      const typedAfterPayload =
+        this.hasNewInput ||
+        this.article.title !== payload.title ||
+        this.article.content !== payload.content;
+      this.chapterId = remoteId;
+      this.openLocalDraft = false;
+      this.article = {
+        ...this.article,
+        article_id: remoteId,
+        novel_id: saved.novel_id || this.article.novel_id,
+      };
+      this.clearSyncState(previousId);
+      this.replaceCreatedChapterHistoryUrl(previousId, remoteId);
+
+      let canonicalArticle = {
+        ...this.article,
+        article_id: remoteId,
+        title: payload.title,
+        content: payload.content,
+        create_time: createTime,
+      };
+      try {
+        await this.claimEditLock({ offlineSync: true });
+        const remoteResponse = await this.getArticleWriter();
+        if (remoteResponse?.data && remoteResponse.data !== "no data") {
+          if (remoteResponse.data.current_access) {
+            this.editorAccess = remoteResponse.data.current_access;
+          }
+          if (remoteResponse.data.novel_info) {
+            this.article.novel_info = remoteResponse.data.novel_info;
+          }
+          canonicalArticle = {
+            ...remoteResponse.data,
+            title: payload.title,
+            content: payload.content,
+          };
+        }
+      } catch (_) {}
+
+      const base = writerBaseVersion(canonicalArticle);
+      await writerArticleDB.articles.add({
+        user_id: saved.user_id,
+        article_id: remoteId,
+        title: payload.title,
+        content: payload.content,
+        create_time: canonicalArticle.create_time || createTime,
+        is_slow_save: true,
+      });
+      await saveWriterSnapshot(saved.user_id, canonicalArticle, base).catch(() => {});
+      if (migratedPendingDraft) {
+        this.offlineBaseVersion = base;
+        this.offlineConflict = false;
+        this.offlineSaveState = "offline.draftPending";
+        this.scheduleOfflineAutoSync(400);
+        return;
+      }
+      this.finishOfflineEditorSync(
+        base,
+        canonicalArticle.create_time || createTime,
+        canonicalArticle.updated_at || ""
+      );
+      if (typedAfterPayload) {
+        this.hasNewInput = true;
+        this.markSyncPending(canonicalArticle.create_time || createTime);
+        this.scheduleInputSync();
+      }
+    },
+    async syncOfflineDraft({
+      recheckConflict = false,
+      reviewConflict = false,
+      choice = null,
+      manual = false,
+    } = {}) {
+      const allowConflict =
+        recheckConflict && (this.chapterId > 0 || Boolean(manual));
+      if (!this.localEditing || this.offlineSyncing || (this.offlineConflict && !allowConflict) ||
+          !this.canMaintainEditLock()) return;
+      if (!manual && !choice) {
+        const idleThreshold =
+          typeof OFFLINE_AUTO_SYNC_IDLE_MS === "number"
+            ? OFFLINE_AUTO_SYNC_IDLE_MS
+            : 2000;
+        const elapsedSinceInput =
+          Date.now() - new Date(this.lastInputTime || 0).getTime();
+        if (
+          this.hasNewInput ||
+          (Number.isFinite(elapsedSinceInput) && elapsedSinceInput < idleThreshold)
+        ) {
+          if (this.hasNewInput) {
+            await this.persistOfflineDraft();
+          } else {
+            this.scheduleOfflineAutoSync(idleThreshold - elapsedSinceInput);
+          }
+          return;
+        }
+      }
+      clearTimeout(this.offlineSyncRetryTimer);
+      this.offlineSyncRetryTimer = null;
+      clearTimeout(this.offlineAutoSyncTimer);
+      this.offlineAutoSyncTimer = null;
+      if (manual) {
+        this.offlineSyncRetryAttempts = 0;
+      }
+      if (!writerSessionMatches(this.currentUserId)) {
+        this.offlineSaveState = "offline.signInToSync";
+        this.refreshSaveNotifyText();
+        return;
+      }
+      if (this.$offlineState?.status === "offline") return;
+      const userId = this.currentUserId;
+      this.offlineSyncing = true;
+      let locked = false;
+      let comparisonToShow;
+      try {
+        if (this.hasNewInput && !await this.persistOfflineDraft()) return;
+        const syncVersion = this.contentVersion;
+        await withOfflineDraftSyncLock(userId, this.chapterId, async saved => {
+          if (!saved || !writerSessionMatches(userId) || !this.canMaintainEditLock()) return;
+          if (!await supportsOfflineSync(this.$baseUrl)) {
+            this.offlineSaveState = "offline.syncUnavailable";
+            return;
+          }
+          if (!writerSessionMatches(userId) || !this.canMaintainEditLock()) return;
+          this.offlineSaveState = "offline.syncing";
+          this.refreshSaveNotifyText();
+          if (this.chapterId < 0) {
+            let candidate = saved;
+            if (
+              candidate.conflict &&
+              manual &&
+              typeof resetOfflineDraftCreation === "function"
+            ) {
+              candidate =
+                (await resetOfflineDraftCreation(userId, this.chapterId)) ||
+                candidate;
+              this.offlineConflict = false;
+            }
+            const createOnCloud = async (draftToCreate) => {
+              const payload = await beginOfflineDraftCreation(draftToCreate);
+              if (!payload || !writerSessionMatches(userId)) return null;
+              const response = await axios.post(
+                this.$baseUrl + "/essays/add_article",
+                {
+                  id: draftToCreate.novel_id,
+                  title: payload.title,
+                  content: payload.content,
+                  article_type: "richtext",
+                  is_draft: 1,
+                  offline_create_key: draftToCreate.create_key,
+                  ...(payload.volumeId
+                    ? { offline_volume_id: payload.volumeId }
+                    : {}),
+                },
+                {
+                  timeout: 10000,
+                  headers: { Authorization: "Bearer " + this.getAuthToken() },
+                }
+              );
+              return { payload, remoteId: Number(response.data?.insertId) };
+            };
+            let created;
+            try {
+              created = await createOnCloud(candidate);
+            } catch (createError) {
+              if (
+                createError?.response?.status === 409 &&
+                manual &&
+                typeof resetOfflineDraftCreation === "function"
+              ) {
+                candidate =
+                  (await resetOfflineDraftCreation(userId, this.chapterId)) ||
+                  candidate;
+                this.offlineConflict = false;
+                created = await createOnCloud(candidate);
+              } else if (createError?.response?.status === 409) {
+                await this.markOfflineDraftConflict(candidate);
+                return;
+              } else {
+                throw createError;
+              }
+            }
+            if (!created) return;
+            const { payload, remoteId } = created;
+            if (!remoteId) throw new Error("Missing chapter ID");
+            const acknowledgedCleanly =
+              typeof adoptCreatedOfflineDraft === "function"
+                ? await adoptCreatedOfflineDraft(candidate, remoteId, payload)
+                : candidate.title === payload.title &&
+                  candidate.content === payload.content &&
+                  Boolean(await acknowledgeOfflineDraft(candidate));
+            notifyOfflineDraftsChanged(userId, [candidate.novel_id]);
+            await this.promoteCreatedOfflineChapter(
+              candidate,
+              remoteId,
+              payload,
+              !acknowledgedCleanly
+            );
+            return;
+          }
+
+          locked = await this.claimEditLock({ offlineSync: true });
+          if (!locked || this.lockState !== "active") {
+            this.offlineSaveState = this.lockState === "lost" ? "offline.draftLocked" : "offline.draftPending";
+            return;
+          }
+          const response = await this.getArticleWriter();
+          const remote = response.data;
+          const published = remote === "no data" ? (await this.getArticle()).data : null;
+          const original = Array.isArray(published) ? published[0] : published;
+          const current = remote === "no data" ? original : remote;
+          if (!current || current.current_access?.can_edit_draft !== true ||
+              current.collaboration?.mode === "realtime_crdt") {
+            this.offlineSaveState = "offline.draftPermission";
+            return;
+          }
+          if (!writerSessionMatches(userId) || !this.canMaintainEditLock()) return;
+          const snapshot = await getWriterSnapshot(userId, this.chapterId);
+          if (!writerSessionMatches(userId) || !this.canMaintainEditLock()) return;
+          const comparison = compareOfflineDraft(saved, remote, original, snapshot);
+          const currentVersion = writerBaseVersion(remote, original);
+          if (current.current_access) {
+            this.editorAccess = current.current_access;
+          }
+          if (current.novel_info && !this.article.novel_info?.novel_id) {
+            this.article.novel_info = current.novel_info;
+          }
+          if (comparison === "synced") {
+            await this.completeOfflineDraftSync(saved, current, currentVersion, current);
+            return;
+          }
+          if (comparison === "conflict" && !offlineDraftChoiceMatches(choice, saved, currentVersion)) {
+            await this.markOfflineDraftConflict(saved);
+            if (reviewConflict) comparisonToShow = { saved, current, currentVersion };
+            return;
+          }
+          if (
+            this.lastLocalDraftRevision &&
+            saved.updated_at > this.lastLocalDraftRevision &&
+            !sameWriterContent(saved, this.article)
+          ) {
+            // Another window updated the draft while this editor was open.
+            this.offlineSaveState = "offline.draftLocked";
+            return;
+          }
+          const time = await this.getCurrentSyncTime();
+          if (!writerSessionMatches(userId) || !this.canMaintainEditLock()) return;
+          const baseWriter = {
+            missing: remote === "no data",
+            content_hash: current.content_hash ?? null,
+            title: current.title || "",
+          };
+          const uploaded = await this.uploadArticleWriter(
+            time,
+            false,
+            false,
+            syncVersion,
+            baseWriter,
+            saved
+          );
+          const marker = uploaded?.data?.writer_snapshot;
+          if (!marker?.content_hash) {
+            this.offlineSaveState = "offline.draftPending";
+            return;
+          }
+          const article = { ...current, title: saved.title, content: saved.content,
+            content_hash: marker.content_hash, create_time: marker.create_time || time, updated_at: marker.updated_at };
+          await this.completeOfflineDraftSync(saved, article, writerBaseVersion(article), marker);
+        }, { allowConflict });
+        if (this.chapterId > 0 && this.localEditing && !this.hasNewInput &&
+            !await getOfflineDraft(userId, this.chapterId)) {
+          const snapshot = await getWriterSnapshot(userId, this.chapterId);
+          if (snapshot && sameWriterContent(this.article, snapshot.article) &&
+              writerSessionMatches(userId) && this.canMaintainEditLock()) {
+            this.finishOfflineEditorSync(snapshot.baseVersion, snapshot.article.create_time, snapshot.article.updated_at);
+            if (!locked) this.claimEditLock().catch(() => {});
+          }
+        }
+      } catch (error) {
+        const status = error?.response?.status;
+        if (error?.response?.data?.code === "writer_revision_conflict") {
+          const saved = await getOfflineDraft(userId, this.chapterId);
+          if (saved) await this.markOfflineDraftConflict(saved);
+          return;
+        }
+        this.offlineSaveState = status === 401 ? "offline.signInToSync" :
+          status === 403 ? "offline.draftPermission" : "offline.syncFailed";
+      } finally {
+        if (locked && this.localEditing && this.lockState === "active") {
+          this.stopLockHeartbeat();
+          await this.releaseEditLock();
+        }
+        this.offlineSyncing = false;
+        this.refreshSaveNotifyText();
+        if (!this.localEditing) {
+          this.offlineSyncRetryAttempts = 0;
+        } else if (
+          !this.offlineConflict &&
+          this.canMaintainEditLock() &&
+          this.$offlineState?.status !== "offline" &&
+          [
+            "offline.draftPending",
+            "offline.draftLocked",
+            "offline.syncFailed",
+            "offline.syncUnavailable",
+          ].includes(this.offlineSaveState)
+        ) {
+          const isUnavailable = this.offlineSaveState === "offline.syncUnavailable";
+          if (!isUnavailable || this.offlineSyncRetryAttempts < 2) {
+            const baseDelay = isUnavailable
+              ? typeof OFFLINE_SYNC_UNAVAILABLE_RETRY_MS === "number"
+                ? OFFLINE_SYNC_UNAVAILABLE_RETRY_MS
+                : 60000
+              : Math.min(
+                  60000,
+                  OFFLINE_SYNC_RETRY_MS *
+                    Math.pow(2, Math.min(this.offlineSyncRetryAttempts, 2))
+                );
+            this.offlineSyncRetryAttempts += 1;
+            this.offlineSyncRetryTimer = setTimeout(
+              () => this.syncOfflineDraft({ manual: false }),
+              baseDelay
+            );
+          }
+        }
+      }
+      if (comparisonToShow && this.canMaintainEditLock() && writerSessionMatches(userId)) {
+        this.showOfflineDraftComparison(comparisonToShow);
+      }
+    },
+    showOfflineDraftComparison({ saved, current, currentVersion }) {
+      const localBlocks = parseLegacyContent(saved.content);
+      const cloudBlocks = parseLegacyContent(current.content);
+      const blockValue = block => block?.type === "image" ? block.img : block?.value;
+      let firstChange = 0;
+      while (firstChange < Math.min(localBlocks.length, cloudBlocks.length) &&
+          localBlocks[firstChange].type === cloudBlocks[firstChange].type &&
+          blockValue(localBlocks[firstChange]) === blockValue(cloudBlocks[firstChange])) {
+        firstChange += 1;
+      }
+      const preview = block => {
+        if (!block) return "";
+        if (block.type === "image") return this.$t("offline.reviewImage");
+        return block.value.length > 180 ? block.value.slice(0, 180) + "…" : block.value;
+      };
+      const card = (article, blocks, titleKey, selectKey) => ({
+        title: this.$t(titleKey),
+        time: article.title,
+        preview: preview(blocks[firstChange]),
+        ...countLegacyContent(blocks),
+        selectLabel: this.$t(selectKey),
+      });
+      this.$refs.conflictDialog.show({
+        title: this.$t("offline.reviewDraft"),
+        subtitle: this.$t(this.offlineDraftConflictStatus(saved)),
+        local: card(saved, localBlocks, "writer.chapter.localDraft", "offline.useOfflineDraft"),
+        cloud: card(current, cloudBlocks, "writer.chapter.cloudDraft", "writer.chapter.keepCloudDraft"),
+        callback: action => {
+          if (action === "local") {
+            uni.showModal({
+              title: this.$t("offline.useOfflineDraft"),
+              content: this.$t("offline.confirmUseOfflineDraft"),
+              success: ({ confirm }) => {
+                if (confirm) this.syncOfflineDraft({
+                  recheckConflict: true,
+                  reviewConflict: true,
+                  manual: true,
+                  choice: { localRevision: saved.updated_at, remoteVersion: currentVersion },
+                });
+              },
+            });
+            return;
+          }
+          if (action === "cloud") {
+            uni.showModal({
+              title: this.$t("writer.chapter.keepCloudDraft"),
+              content: this.$t("offline.confirmUseCloudDraft"),
+              confirmColor: "#EA7034",
+              success: ({ confirm }) => {
+                if (confirm) {
+                  this.adoptCloudDraftAfterConflict(current, currentVersion);
+                }
+              },
+            });
+          }
+        },
+      });
+    },
+    async adoptCloudDraftAfterConflict(current, currentVersion) {
+      if (!current || this.offlineSyncing || this.currentUserId !== localAccountId()) {
+        return;
+      }
+      try {
+        if (typeof removeOfflineDraft === "function") {
+          await removeOfflineDraft(this.currentUserId, this.chapterId, {
+            novelId: current.novel_id || this.article.novel_id,
+            clearSnapshot: false,
+            clearLegacy: true,
+          });
+        }
+        this.article = this.buildArticle(current);
+        this.hasNewInput = false;
+        this.contentVersion += 1;
+        this.applyLegacyContentToEditor(current.content, false);
+        this.resetWritingActivityCharacterTracking();
+        await saveWriterSnapshot(this.currentUserId, this.article, currentVersion).catch(() => {});
+        this.finishOfflineEditorSync(
+          currentVersion,
+          current.create_time || buildClientSyncTime(),
+          current.updated_at || ""
+        );
+        this.claimEditLock().catch(() => {});
+        uni.showToast({
+          title: this.$t("offline.localDraftDiscarded"),
+          icon: "none",
+        });
+      } catch (_) {
+        uni.showToast({ title: this.$t("offline.storageError"), icon: "none" });
+      }
+    },
+    async completeOfflineDraftSync(saved, article, base, marker = {}) {
+      const createTime = marker.create_time || buildClientSyncTime();
+      const updatedAt = marker.updated_at || "";
+      this.offlineBaseVersion = base;
+      await writerArticleDB.articles.add({
+        user_id: saved.user_id,
+        article_id: saved.article_id,
+        title: article.title,
+        content: article.content,
+        create_time: createTime,
+        is_slow_save: true,
+      });
+      await saveWriterSnapshot(saved.user_id, article, base).catch(() => {});
+      const acknowledged = await acknowledgeOfflineWriterRevision(saved, base);
+      notifyOfflineDraftsChanged(saved.user_id, [saved.novel_id]);
+      if (!acknowledged) {
+        this.offlineConflict = false;
+        this.offlineSaveState = "offline.draftPending";
+        this.scheduleOfflineAutoSync();
+        return;
+      }
+      const typedDuringUpload =
+        this.hasNewInput || !sameWriterContent(this.article, article);
+      this.finishOfflineEditorSync(base, createTime, updatedAt);
+      if (typedDuringUpload) {
+        this.hasNewInput = true;
+        this.markSyncPending(createTime);
+        this.scheduleInputSync();
+      }
+    },
+    finishOfflineEditorSync(base, createTime, updatedAt) {
+      clearTimeout(this.offlineSyncRetryTimer);
+      this.offlineSyncRetryTimer = null;
+      clearTimeout(this.offlineAutoSyncTimer);
+      this.offlineAutoSyncTimer = null;
+      this.offlineSyncRetryAttempts = 0;
+      this.quietOfflineBackupDraft = null;
+      this.offlineBaseVersion = base;
+      this.markSyncSynced(createTime, updatedAt);
+      this.localEditing = false;
+      this.offlineConflict = false;
+      this.offlineSaveState = "";
+      this.startWritingTimer();
+      this.updateSaveNotify(false);
+    },
+    async markOfflineDraftConflict(saved) {
+      await flagOfflineDraftConflict(saved);
+      this.offlineConflict = true;
+      this.offlineSaveState = this.offlineDraftConflictStatus(saved);
+      if (!saved.conflict) notifyOfflineDraftsChanged(saved.user_id, [saved.novel_id]);
+    },
+    offlineDraftConflictStatus(saved) {
+      return saved.article_id > 0 && !saved.baseVersion ? "offline.draftBaseMissing" : "offline.draftConflict";
+    },
+    async copyOfflineConflict() {
+      if (!this.offlineConflict || this.offlineSyncing || this.currentUserId !== localAccountId()) return;
+      try {
+        const saved = this.hasNewInput ? await this.persistOfflineDraft() : await getOfflineDraft(this.currentUserId, this.chapterId);
+        if (!saved) return;
+        const suffix = this.$t("offline.backupTitleSuffix");
+        const baseTitle = String(saved.title || this.$t("writer.chapter.untitledChapter")).trim();
+        const copyTitle =
+          suffix && !baseTitle.endsWith(suffix) ? `${baseTitle}${suffix}` : baseTitle;
+        const copy = await createOfflineDraft(this.currentUserId, saved.novel_id, copyTitle, saved.content, saved.volume_id);
+        uni.redirectTo({ url: "/pages/writers/chapterEditor?id=" + copy.article_id + "&local=1" });
+      } catch (_) {
+        uni.showToast({ title: this.$t("offline.storageError"), icon: "none" });
       }
     },
     async initializeArticle() {
@@ -5686,7 +6727,24 @@ export default {
       });
 
       try {
-        let res = await this.getArticleWriter();
+        const [draft, snapshot] = this.currentUserId ? await Promise.all([
+          getOfflineDraft(this.currentUserId, this.chapterId).catch(() => null),
+          getWriterSnapshot(this.currentUserId, this.chapterId).catch(() => null),
+        ]) : [null, null];
+        if (draft || this.openLocalDraft || isOffline()) {
+          await this.mountOfflineArticle(draft, snapshot);
+          return;
+        }
+        let res;
+        try {
+          res = await this.getArticleWriter();
+        } catch (error) {
+          if (isConnectivityError(error) || error?.response?.status === 401) {
+            await this.mountOfflineArticle(null, snapshot);
+            return;
+          }
+          throw error;
+        }
         let fallbackReaderArticle;
         let currentAccess =
           res.data && res.data !== "no data" ? res.data.current_access : null;
@@ -5731,6 +6789,12 @@ export default {
           return;
         }
 
+        this.offlineBaseVersion = writerBaseVersion(res.data, fallbackReaderArticle);
+        const remoteArticle = res.data !== "no data" ? res.data : fallbackReaderArticle;
+        if (remoteArticle && remoteArticle.article_id && currentAccess?.can_edit_draft !== false &&
+            res.data?.collaboration?.mode !== "realtime_crdt") {
+          saveWriterSnapshot(this.currentUserId, remoteArticle, this.offlineBaseVersion).catch(() => {});
+        }
         let collaborationState =
           res.data && res.data !== "no data" ? res.data.collaboration : null;
         if (!collaborationState || collaborationState.mode === "realtime_crdt") {
@@ -5918,11 +6982,10 @@ export default {
         }
       } catch (error) {
         uni.hideLoading();
-        uni.showToast({
-          title: error.toString(),
-          icon: "none",
-          duration: 2000,
-        });
+        this.offlineInitError = true;
+        if (!isOffline()) {
+          uni.showToast({ title: error.toString(), icon: "none", duration: 2000 });
+        }
       }
     },
     isArticleContentEmpty() {
@@ -5932,6 +6995,11 @@ export default {
       );
     },
     async save(drafting, msg, scheduleTime = null) {
+      if (this.localEditing || isOffline()) {
+        if (this.loadComplete && !this.isRealtimeCollaboration) await this.persistOfflineDraft();
+        uni.showToast({ title: this.$t(drafting ? 'offline.draftSaved' : 'offline.requiresNetwork'), icon: 'none' });
+        return;
+      }
       if (!this.validatePublishableArticle()) {
         return;
       }
@@ -7190,6 +8258,7 @@ export default {
       }, 500);
     },
     formatSaveNotifyText() {
+      if (this.localEditing) return this.$t(this.offlineSaveState || 'offline.localEditing');
       if (this.isRealtimeCollaboration) {
         if (this.collaborationStatus === "authentication_failed") {
           return this.$t('writer.chapter.collabLoginExpired');
@@ -7207,6 +8276,10 @@ export default {
       }
       if (this.lockState === "lost") {
         return this.$t('writer.chapter.sessionExpiredShort');
+      }
+      const syncState = this.getSyncState();
+      if (syncState && syncState.status === "pending" && syncState.last_error) {
+        return this.$t('writer.chapter.networkLocalSaved');
       }
       if (!this.lastSaveNotifyTime) {
         return this.$t('writer.chapter.status.unchanged');
@@ -8451,6 +9524,32 @@ export default {
       };
       return actionMap[text] || "";
     },
+    handleOfflineConnectivityChange(status) {
+      if (!this.loadComplete || this.publishHandoffActive || this.leaveFinalized) {
+        return;
+      }
+      if (status === "offline") {
+        if (this.isRealtimeCollaboration) return;
+        this.clearLockReconnectTimer();
+        this.stopLockHeartbeat();
+        if (this.hasNewInput || this.hasPendingSync()) {
+          this.persistOfflineDraft();
+        } else if (!this.localEditing) {
+          this.localEditing = true;
+          this.offlineSaveState = "offline.localEditing";
+          this.refreshSaveNotifyText();
+        }
+        return;
+      }
+      if (status === "online") {
+        this.offlineSyncRetryAttempts = 0;
+        if (this.localEditing) {
+          this.syncOfflineDraft({ recheckConflict: true, manual: false });
+        } else if (!this.isRealtimeCollaboration && this.lockState === "reconnecting") {
+          this.recoverEditLock();
+        }
+      }
+    },
   },
   onNavigationBarButtonTap(e) {
     const action = this.getLegacyNavAction(e && e.text);
@@ -8460,6 +9559,12 @@ export default {
   },
   async onLoad(params) {
     this.chapterId = Number(params.id);
+    this.chapterNovelId = Number(params.novelId) || 0;
+    this.openLocalDraft = params.local === "1";
+    this.$watch(
+      () => this.$offlineState && this.$offlineState.status,
+      (status) => this.handleOfflineConnectivityChange(status)
+    );
     this.hideBackButton = params.hideback === "true";
     this.syncAppEnvironment();
     this.updateCustomNavigationMetrics();
@@ -8471,10 +9576,10 @@ export default {
     this.initializeWriterSettings();
     this.resetWritingSpeedTracking();
     this.startWritingSpeedTimer();
-    await Promise.all([
-      this.initWriterFonts(),
-      this.loadWriterBackgroundSkins(),
-    ]);
+    if (!this.openLocalDraft && !isOffline()) {
+      this.initWriterFonts();
+      this.loadWriterBackgroundSkins();
+    }
     this.setupAppKeyboardListener();
     this.startSaveNotifyTimer();
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
@@ -8526,6 +9631,15 @@ export default {
     await this.pauseForBackground();
   },
   async onShow() {
+    if (this.$offlineState && this.loadComplete && this.currentUserId !== localAccountId()) {
+      this.editor?.destroy();
+      this.editor = null;
+      this.article = this.buildArticle();
+      this.loadComplete = false;
+      this.localEditing = false;
+      this.offlineInitError = true;
+      return;
+    }
     this.syncAppEnvironment();
     this.setupAppKeyboardListener();
     this.initializeWriterSettings();
@@ -8538,7 +9652,7 @@ export default {
     }
     this.publishHandoffActive = false;
     this.startSaveNotifyTimer();
-    this.startWritingTimer();
+    if (!this.localEditing) this.startWritingTimer();
     if (this.isRealtimeCollaboration) {
       if (this.collaborationProvider) {
         this.collaborationProvider.connect();
@@ -8548,7 +9662,8 @@ export default {
     }
     this.checkFrameEnvironment();
     if (this.loadComplete && !this.isRealtimeCollaboration) {
-      this.claimEditLock();
+      if (this.localEditing) this.syncOfflineDraft();
+      else this.claimEditLock();
     }
     if (
       this.canSwitchFont &&
@@ -9222,6 +10337,7 @@ export default {
     transition: transform 0.18s ease-out;
     z-index: 320;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: 10rpx;
@@ -9233,6 +10349,7 @@ export default {
       display: inline-flex;
       align-items: center;
       min-width: 0;
+      max-width: 100%;
       padding: 8rpx 16rpx;
       border: 1rpx solid var(--statusCapsuleBorder);
       border-radius: 999rpx;
@@ -9243,6 +10360,63 @@ export default {
       white-space: nowrap;
       backdrop-filter: blur(8px);
       transition: background-color 0.5s, border-color 0.5s, color 0.5s;
+    }
+
+    .offlineStatusCapsule {
+      color: var(--statusCapsulePrimaryColor);
+
+      &.is-warning {
+        border-color: rgba(217, 119, 6, 0.38);
+
+        .offlineStatusIcon {
+          color: #d97706;
+        }
+      }
+    }
+
+    .offlineStatusText {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .statusCapsuleAction {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      height: 36rpx;
+      margin: 0 0 0 10rpx;
+      padding: 0 14rpx;
+      border: 0;
+      border-radius: 999rpx;
+      font-size: 22rpx;
+      font-weight: 600;
+      line-height: 1;
+      color: var(--statusCapsuleRoleColor);
+      background-color: var(--statusCapsuleRoleBackground);
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+
+      &::after {
+        border: 0;
+      }
+
+      &:active {
+        opacity: 0.76;
+      }
+
+      &:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+
+      &.secondary {
+        margin-left: 6rpx;
+        color: var(--statusCapsuleMutedColor);
+      }
     }
 
     .textCount {

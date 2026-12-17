@@ -77,6 +77,8 @@
 									style="margin-left:10rpx; transform:translateY(-5rpx)" size="mini">{{ $t('writer.work.labels.volume') }}</el-tag>
 								<el-tag type="danger" v-if="item.is_draft == true" effect="dark" disable-transitions
 									style="margin-left:10rpx; transform:translateY(-5rpx)" size="mini">{{ $t('writer.work.labels.draft') }}</el-tag>
+								<el-tag v-if="item.localDraft" :type="item.localDraft.conflict ? 'danger' : 'warning'" size="mini"
+									style="margin-left:10rpx; transform:translateY(-5rpx)" disable-transitions>{{ $t(item.localDraft.conflict ? 'writer.work.labels.cloudConflict' : 'offline.pendingShort') }}</el-tag>
 								<el-tag
 									type="success"
 									v-if="item.collaboration_mode === 'realtime_crdt'"
@@ -116,9 +118,9 @@
 									size="mini">{{ $t('writer.work.labels.feedbackCount', { count: item.feedback_count }) }}</el-tag>
 								<el-tag type="danger" v-if="item.hasWriterModify == true && item.is_draft == false" disable-transitions
 									style="margin-left:10rpx; transform:translateY(-5rpx)" size="mini">{{ $t('writer.work.labels.publishedEdited') }}</el-tag>
-								<el-tag type="warning" v-if="item.collaboration_mode !== 'realtime_crdt' && item.isSyncing == true" disable-transitions
+								<el-tag type="warning" v-if="!item.localDraft && item.collaboration_mode !== 'realtime_crdt' && item.isSyncing == true" disable-transitions
 									style="margin-left:10rpx; transform:translateY(-5rpx)" size="mini" effect="dark">Syncing</el-tag>
-								<el-tag type="info" v-if="item.collaboration_mode !== 'realtime_crdt' && item.hasCloudCollision == true" disable-transitions
+								<el-tag type="info" v-if="!item.localDraft && item.collaboration_mode !== 'realtime_crdt' && item.hasCloudCollision == true" disable-transitions
 									style="margin-left:10rpx; transform:translateY(-5rpx)" size="mini" effect="dark" >
 									<i class="el-icon-warning-outline" style="margin-right: 5rpx;"></i>{{ $t('writer.work.labels.cloudConflict') }}
 								</el-tag>
@@ -146,12 +148,16 @@
 
 							</div>
 							<div class="miniTitle">
+								<div v-if="item.article_type != 'spliter' && item.localDraft">
+									{{ $t('writer.work.common.charCount', { count: getLocalDraftTextCount(item) }) }}
+									{{ formatLocalDraftTime(item.localDraft.updated_at) }}
+								</div>
 								<div
-									v-if="item.article_type != 'spliter' && item.hasWriterModify">
+									v-else-if="!item.offlineLocal && item.article_type != 'spliter' && item.hasWriterModify">
 									{{ $t('writer.work.common.charCount', { count: item.modifiedTextCount }) }}
 									{{ item.modify_time }}
 								</div>
-								<div v-else-if="item.article_type != 'spliter'">
+								<div v-else-if="item.article_type != 'spliter' && !item.offlineLocal">
 									{{ $t('writer.work.common.charCount', { count: item.text_count }) }}
 									{{ utc2beijing(item.update_time) }}
 								</div>
@@ -172,7 +178,7 @@
 								</div>
 							</navigator>
 							<navigator :url="'./chapterTimeMachine?id=' + item.article_id + '&novelId=' + item.novel_id"
-								open-type="navigate" v-show="item.article_type != 'spliter'">
+								open-type="navigate" v-show="!item.offlineLocal && item.article_type != 'spliter'">
 								<div class="subTitle">
 									<uni-icons type="loop" size="20" :color="actionIconColor" />
 									<span>{{ $t('writer.work.actions.chapterTimeMachine') }}</span>
@@ -186,7 +192,7 @@
 								</div>
 							</navigator>
 							<div
-								v-if="isOwner && supportsRealtimeCollaboration(item)"
+								v-if="!item.offlineLocal && !offlineCatalog && isOwner && supportsRealtimeCollaboration(item)"
 								class="subTitle collaborationModeAction"
 								:class="{
 									disabled: isCollaborationModeSwitching(item),
@@ -206,7 +212,15 @@
 								/>
 								<span>{{ getCollaborationModeActionText(item) }}</span>
 							</div>
-							<div class="subTitle" @click="deleteArticle(item.article_id)" v-show="canDeleteArticle">
+							<div class="subTitle" @click="discardLocalDraft(item)" v-show="!item.offlineLocal && item.localDraft">
+								<uni-icons type="loop" size="20" :color="actionIconColor" />
+								<span>{{ $t('offline.discardLocalDraft') }}</span>
+							</div>
+							<div class="subTitle" @click="deleteLocalOnlyDraft(item)" v-show="item.offlineLocal">
+								<uni-icons type="trash" size="20" :color="actionIconColor" />
+								<span>{{ $t('offline.deleteLocalDraft') }}</span>
+							</div>
+							<div class="subTitle" @click="deleteArticle(item.article_id)" v-show="!item.offlineLocal && !offlineCatalog && canDeleteArticle">
 								<uni-icons type="trash" size="20" :color="actionIconColor" />
 								<span>{{ item.article_type == 'spliter' ? $t('writer.work.actions.deleteVolume') : $t('writer.work.actions.delete') }}</span>
 							</div>
@@ -216,20 +230,23 @@
 				<div v-if="renderedArticles.length < shownArticles.length" ref="moreArticles" class="moreArticles">
 					<button @click="loadMoreArticles">{{ $t('common.loadMore.more') }}</button>
 				</div>
-				<div class="newArticle" v-show="novel.novel_type != 'world' && canAddArticle">
+				<view v-if="offlineCatalog && !articles.length && !canAddArticle" class="searchStateCard empty">
+					{{ $t('offline.noWriterCatalog') }}
+				</view>
+				<div class="newArticle" v-if="novel.novel_type != 'world' && canAddArticle">
 					<div class="tit">{{ $t('writer.work.newArticle.normalTitle') }}</div>
 					<div class="share">
 						<div class="add richArticle" @click="addArticle('richtext')">
 							{{ $t('writer.work.newArticle.addChapter') }}
 						</div>
 					</div>
-					<div class="monopolize" v-show="bookPart.currentPart.id == -1">
+					<div class="monopolize" v-show="!offlineCatalog && bookPart.currentPart.id == -1">
 						<div class="add split" @click="addArticle('spliter')">
 							{{ $t('writer.work.newArticle.addVolume') }}
 						</div>
 					</div>
 				</div>
-				<div class="newArticle" v-show="novel.novel_type == 'world' && canAddArticle">
+				<div class="newArticle" v-show="novel.novel_type == 'world' && canAddArticle && !offlineCatalog">
 					<div class="tit">{{ $t('writer.work.newArticle.settingsTitle') }}</div>
 					<div class="share">
 						<div class="add commonArticle" @click="addArticle('worldOutline')">
@@ -303,8 +320,12 @@ import uniCollapse from '../../uni_modules/uni-collapse/components/uni-collapse/
 import uniCollapseItem from '../../uni_modules/uni-collapse/components/uni-collapse-item/uni-collapse-item.vue'
 import uniIcons from '../../uni_modules/uni-icons/components/uni-icons/uni-icons.vue'
 import darkModeMixin from '@/mixins/dark-mode.js'
-import { writerArticleDB } from "../../lib/db.js"
+import { writerArticleDB, offlineDB } from "../../lib/db.js"
+import { isOffline } from "../../lib/connectivity.js"
+import { localAccountId } from "../../lib/offlineSession.js"
+import { countOfflineDraftText, createOfflineDraft, getOfflineDrafts, mergeWriterCatalog, OFFLINE_DRAFT_CHANGE_EVENT, removeOfflineDraft } from "../../lib/offlineWriter.js"
 import {
+	clearWriterSyncState,
 	computeWriterContentHash,
 	readWriterSyncState,
 } from "../../lib/writerSyncState.js"
@@ -326,6 +347,8 @@ export default {
 	mixins: [darkModeMixin],
 	data() {
 		return {
+			offlineCatalog: false,
+			creatingLocalChapter: false,
 			uid: 0,
 			worldId: 0,
 			currentUserId: 0,
@@ -451,6 +474,9 @@ export default {
 			});
 			return;
 		}
+		window.addEventListener(OFFLINE_DRAFT_CHANGE_EVENT, this.handleOfflineDraftsChanged);
+		window.addEventListener('storage', this.handleOfflineDraftStorageChange);
+		document.addEventListener('visibilitychange', this.refreshCatalogOnResume);
 		this.uid = option.id;
 		this.worldId = option.worldId;
 		this.refreshPage(true);
@@ -458,7 +484,7 @@ export default {
 	onShow() {
 		this.pageVisible = true;
 		this.refreshPage();
-		this.startRealtimePresencePolling();
+		if (!this.$offlineState || this.$offlineState.status === 'online') this.startRealtimePresencePolling();
 		setTimeout(() => {
 			this.titleBtn = document.getElementsByClassName("uni-page-head__title")[0];
 			if (!this.titleBtn) return;
@@ -485,6 +511,9 @@ export default {
 		}
 	},
 	beforeDestroy() {
+		window.removeEventListener(OFFLINE_DRAFT_CHANGE_EVENT, this.handleOfflineDraftsChanged);
+		window.removeEventListener('storage', this.handleOfflineDraftStorageChange);
+		document.removeEventListener('visibilitychange', this.refreshCatalogOnResume);
 		this.pageVisible = false;
 		this.disconnectCatalogObserver();
 		this.stopRealtimePresencePolling();
@@ -682,7 +711,7 @@ export default {
 		},
 		resolveCurrentUserId() {
 			const token = this.getTokenInfo();
-			this.currentUserId = token && token.id ? Number(token.id) : 0;
+			this.currentUserId = token && token.id ? Number(token.id) : this.$offlineState ? localAccountId() : 0;
 			return this.currentUserId;
 		},
 		async loadCollaborationInfo() {
@@ -744,20 +773,21 @@ export default {
 			});
 		},
 		resolveInsertChapter() {
+			const articles = this.articles.filter(article => !article.offlineLocal);
 			if (this.bookPart.currentPart.id == -1) {
-				return this.articles.length + 1;
+				return articles.length + 1;
 			}
 
 			let index = 0;
-			for (index = 0; index < this.articles.length; index++) {
-				let item = this.articles[index];
+			for (index = 0; index < articles.length; index++) {
+				let item = articles[index];
 				if (item.article_id == this.bookPart.currentPart.id) {
 					index++;
 					break;
 				}
 			}
-			for (; index < this.articles.length; index++) {
-				let item = this.articles[index];
+			for (; index < articles.length; index++) {
+				let item = articles[index];
 				if (item.article_type == "spliter") {
 					break;
 				}
@@ -896,7 +926,7 @@ export default {
 					(this.articles || []).map((item) => Number(item.article_id || 0)).filter(Boolean)
 				);
 				const [snapshotResponse, localRecords] = await Promise.all([
-					axios.get(
+					this.offlineCatalog ? { data: [] } : axios.get(
 						this.$baseUrl + "/essays/get_articles_search_snapshot?id=" + this.uid,
 						{
 							headers: {
@@ -958,7 +988,8 @@ export default {
 
 			const snapshot = this.searchSnapshotMap[articleId] || null;
 			const localLatest = this.searchLocalLatestMap[articleId] || null;
-			const latestVersion = this.resolveLatestSearchVersion(article, snapshot, localLatest);
+			const latestVersion = article.localDraft || this.resolveLatestSearchVersion(article, snapshot, localLatest) ||
+				(this.offlineCatalog ? { title: article.title } : null);
 			const publishedVersion = this.resolvePublishedSearchVersion(article, snapshot);
 			const latestDoc = latestVersion
 				? this.createSearchDocument(article, latestVersion, "latest", this.$t('writer.work.search.latestDraft'), 0)
@@ -1335,6 +1366,20 @@ export default {
 				this.gotoEditor(result.article);
 			}
 		},
+		async handleOfflineDraftsChanged({ detail }) {
+			if (detail?.userId !== this.currentUserId || !detail.novelIds?.some(id => id === 0 || Number(id) === Number(this.uid))) return;
+			if (this.refreshPromise) await this.refreshPromise;
+			this.refreshCatalogOnResume();
+		},
+		handleOfflineDraftStorageChange(event) {
+			if (event.key !== OFFLINE_DRAFT_CHANGE_EVENT || !event.newValue) return;
+			let detail;
+			try { detail = JSON.parse(event.newValue); } catch (_) { return; }
+			this.handleOfflineDraftsChanged({ detail });
+		},
+		refreshCatalogOnResume() {
+			if (this.pageVisible && document.visibilityState !== 'hidden') this.refreshPage();
+		},
 		async refreshPage(changeToLastBookpart = false) {
 			if (!this.uid) return;
 			// onLoad 与首次 onShow 会连续触发；复用同一个请求，避免大目录被加载两次。
@@ -1355,9 +1400,14 @@ export default {
 			const requestId = ++this.refreshRequestId;
 			const refreshPromise = (async () => {
 				try {
+					if (this.$offlineState && (isOffline() || !tk)) {
+						await this.restoreWriterCatalog(uid, requestId, changeToLastBookpart);
+						return;
+					}
 					const articlesRes = await axios.get(
 						this.$baseUrl + '/essays/get_articles?id=' + uid + '&catalog_only=1&defer_status=1',
 						{
+							timeout: 8000,
 							headers: {
 								'Content-Type': 'application/json',
 								'Authorization': 'Bearer ' + tk
@@ -1367,6 +1417,7 @@ export default {
 					if (requestId !== this.refreshRequestId) return;
 
 					const catalog = articlesRes.data;
+					this.offlineCatalog = false;
 					// 旧版服务返回数组，保留兼容；新版一次返回目录、类型和权限。
 					const deferredStatus = !Array.isArray(catalog);
 					if (deferredStatus) {
@@ -1383,6 +1434,16 @@ export default {
 						isSyncing: false,
 						remoteEditSummary: '',
 					}));
+					if (this.$offlineState && this.currentUserId) {
+						const accountId = this.currentUserId;
+						if (deferredStatus) {
+							const cached = { ...catalog, user_id: accountId, novel_id: Number(uid) };
+							await offlineDB.writerCatalogs.put(cached).catch(() => {});
+						}
+						const drafts = await getOfflineDrafts(accountId, uid, this.articles).catch(() => []);
+						if (requestId !== this.refreshRequestId || accountId !== localAccountId()) return;
+						this.articles = mergeWriterCatalog(this.articles, drafts);
+					}
 					this.refreshBookPart(changeToLastBookpart);
 					this.hasLoadedPage = true;
 					this.isLoading = false;
@@ -1402,6 +1463,10 @@ export default {
 					}
 				} catch (error) {
 					if (requestId === this.refreshRequestId) {
+						if (this.$offlineState && (isOffline() || error?.response?.status === 401)) {
+							await this.restoreWriterCatalog(uid, requestId, changeToLastBookpart);
+							return;
+						}
 						uni.showToast({
 							title: error.toString(),
 							icon: 'none',
@@ -1419,9 +1484,53 @@ export default {
 			this.refreshPromise = refreshPromise;
 			return refreshPromise;
 		},
+		async restoreWriterCatalog(novelId, requestId, changeToLastBookpart) {
+			this.offlineCatalog = true;
+			this.stopRealtimePresencePolling();
+			const accountId = this.currentUserId;
+			const cached = accountId
+				? await offlineDB.writerCatalogs.get([accountId, Number(novelId)]).catch(() => null)
+				: null;
+			const drafts = await getOfflineDrafts(accountId, novelId, cached?.articles).catch(() => []);
+			if (requestId !== this.refreshRequestId || accountId !== localAccountId()) return;
+			this.novel = cached?.novel || {};
+			this.novelAccess = {
+				can_add_article: cached?.access?.can_add_article === true,
+				can_edit_draft: cached?.access?.can_edit_draft === true
+			};
+			const rows = (cached?.articles || []).map(article => ({ ...article, articleStatusChecked: true }));
+			this.articles = mergeWriterCatalog(rows, drafts);
+			this.isLoading = false;
+			this.refreshBookPart(changeToLastBookpart);
+			this.hasLoadedPage = true;
+		},
+		async addLocalChapter() {
+			const accountId = this.currentUserId;
+			if (!accountId || accountId !== localAccountId() || !this.canAddArticle || this.creatingLocalChapter) return;
+			this.creatingLocalChapter = true;
+			try {
+				const volumeId = Number(this.bookPart.currentPart.id);
+				const draft = await createOfflineDraft(accountId, this.uid, this.$t('writer.work.defaults.newChapter'),
+					undefined, volumeId > 0 ? volumeId : 0);
+				if (accountId !== localAccountId()) return;
+				uni.navigateTo({ url: this.chapterEditorUrl(draft, true) });
+			} catch (_) {
+				uni.showToast({ title: this.$t('offline.storageError'), icon: 'none' });
+			} finally {
+				this.creatingLocalChapter = false;
+			}
+		},
+		chapterEditorUrl(article, local = false) {
+			return './chapterEditor?id=' + article.article_id + '&novelId=' + Number(this.uid) + (local ? '&local=1' : '');
+		},
 		addArticle(type) {
 			if (!this.canAddArticle) {
 				this.showPermissionDenied(this.$t('writer.work.permission.noAddPermission'));
+				return;
+			}
+			if (this.offlineCatalog || (this.$offlineState && isOffline())) {
+				if (type === 'richtext' && this.novel.novel_type !== 'world') this.addLocalChapter();
+				else this.showPermissionDenied(this.$t('offline.requiresNetwork'));
 				return;
 			}
 			let _this = this;
@@ -1496,6 +1605,99 @@ export default {
 				return;
 			}
 		},
+		getLocalDraftTextCount(item) {
+			if (Number.isFinite(item?.localTextCount)) {
+				return item.localTextCount;
+			}
+			if (typeof countOfflineDraftText === 'function') {
+				return countOfflineDraftText(item?.localDraft?.content);
+			}
+			return 0;
+		},
+		formatLocalDraftTime(timestamp) {
+			const numeric = Number(timestamp);
+			if (!Number.isFinite(numeric) || numeric <= 0) {
+				return '';
+			}
+			const date = new Date(numeric);
+			if (Number.isNaN(date.getTime())) {
+				return '';
+			}
+			const pad = (n) => String(n).padStart(2, '0');
+			return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+		},
+		deleteLocalOnlyDraft(item) {
+			const accountId = this.currentUserId || localAccountId();
+			const articleId = Number(item?.article_id);
+			if (!accountId || !articleId) return;
+			uni.showModal({
+				title: this.$t('offline.deleteLocalDraft'),
+				content: this.$t('offline.deleteLocalDraftConfirm'),
+				confirmColor: "#EA7034",
+				success: async (res) => {
+					if (!res.confirm) return;
+					try {
+						await removeOfflineDraft(accountId, articleId, {
+							novelId: this.uid,
+							clearSnapshot: true,
+							clearLegacy: true,
+						});
+						if (typeof clearWriterSyncState === 'function') {
+							clearWriterSyncState(accountId, articleId);
+						}
+						this.articles = (this.articles || []).filter(
+							(row) => Number(row.article_id) !== articleId
+						);
+						this.refreshBookPart(false);
+						uni.showToast({
+							title: this.$t('offline.localDraftDeleted'),
+							icon: 'none',
+							duration: 2000,
+						});
+						this.refreshPage();
+					} catch (_) {
+						uni.showToast({
+							title: this.$t('offline.storageError'),
+							icon: 'none',
+						});
+					}
+				},
+			});
+		},
+		discardLocalDraft(item) {
+			const accountId = this.currentUserId || localAccountId();
+			const articleId = Number(item?.article_id);
+			if (!accountId || !articleId) return;
+			uni.showModal({
+				title: this.$t('offline.discardLocalDraft'),
+				content: this.$t('offline.discardLocalDraftConfirm'),
+				confirmColor: "#EA7034",
+				success: async (res) => {
+					if (!res.confirm) return;
+					try {
+						await removeOfflineDraft(accountId, articleId, {
+							novelId: this.uid,
+							clearSnapshot: false,
+							clearLegacy: true,
+						});
+						if (typeof clearWriterSyncState === 'function') {
+							clearWriterSyncState(accountId, articleId);
+						}
+						uni.showToast({
+							title: this.$t('offline.localDraftDiscarded'),
+							icon: 'none',
+							duration: 2000,
+						});
+						this.refreshPage();
+					} catch (_) {
+						uni.showToast({
+							title: this.$t('offline.storageError'),
+							icon: 'none',
+						});
+					}
+				},
+			});
+		},
 		deleteArticle(article_id) {
 			if (!this.canDeleteArticle) {
 				this.showPermissionDenied(this.$t('writer.work.permission.noDeletePermission'));
@@ -1520,7 +1722,18 @@ export default {
 								}
 							},
 						)
-							.then(function (response) {
+							.then(async function (response) {
+								const accountId = _this.currentUserId || (typeof localAccountId === 'function' ? localAccountId() : 0);
+								if (accountId && typeof removeOfflineDraft === 'function') {
+									await removeOfflineDraft(accountId, article_id, {
+										novelId: _this.uid,
+										clearSnapshot: true,
+										clearLegacy: true,
+									}).catch(() => {});
+								}
+								if (accountId && typeof clearWriterSyncState === 'function') {
+									clearWriterSyncState(accountId, article_id);
+								}
 								uni.showToast({
 									title: _this.$t('writer.work.chapterDeleted'),
 									icon: 'none',
@@ -1588,6 +1801,15 @@ export default {
 				})
 		},
 		gotoEditor(item) {
+			if (item.localDraft || (this.offlineCatalog && this.canEditDraft &&
+				['text', 'richtext', 'worldOutline'].includes(item.article_type) && item.collaboration_mode !== "realtime_crdt")) {
+				uni.navigateTo({ url: this.chapterEditorUrl(item, item.offlineLocal || this.offlineCatalog) });
+				return;
+			}
+			if (this.offlineCatalog) {
+				uni.showToast({ title: this.$t('offline.requiresNetwork'), icon: 'none' });
+				return;
+			}
 			
 			// 原有的跳转逻辑
 			if (item.article_type == "spliter") {
@@ -1623,7 +1845,7 @@ export default {
 					return;
 				}
 				uni.navigateTo({
-					url: './chapterEditor?id=' + item.article_id
+					url: this.chapterEditorUrl(item)
 				})
 			}
 		},

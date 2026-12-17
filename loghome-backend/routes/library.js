@@ -24,6 +24,7 @@ const HAYCRAFT_TAG_FLAG_SQL = `EXISTS (
 
 // 创建路由对象
 let router = express.Router();
+router.get('/offline_sync_capabilities', (_req, res) => res.json({ version: 1 }));
 router.get('/get_logpower_details', require('../bin/readingLogPower').createLogPowerReader({ query }));
 
 router.get('/get_library_roulous_chart', async function (req, res) {
@@ -936,39 +937,48 @@ router.post('/update_reading_progress', auth, async function (req, res) {
 			}
 		}
 		
-		const existing = await query(
-			'SELECT last_article_id, last_article_chapter, last_page_idx FROM user_reading_history WHERE user_id = ? AND novel_id = ? LIMIT 1',
-			[user_id, novel_id],
-		);
-		
-		if (existing.length === 0) {
-			await query(
-				`INSERT INTO user_reading_history (user_id, novel_id, last_article_id, last_article_chapter, last_page_idx)
-				 VALUES (?, ?, ?, ?, ?)`,
-				[user_id, novel_id, article_id, chapter.article_chapter, page_idx],
-			);
-			res.json(200, { msg: 'ok' });
-			return;
+		const suppliedTime = req.body.client_read_at;
+		const timestamp = suppliedTime == null ? Date.now() :
+			typeof suppliedTime === 'string' ? Date.parse(suppliedTime) : NaN;
+		if (!Number.isFinite(timestamp) || timestamp <= 0) {
+			return res.status(400).json({ msg: 'invalid reading timestamp' });
 		}
-		
-		const prev = existing[0];
-		await query(
-			`UPDATE user_reading_history
-			 SET last_article_id = ?,
-				 last_article_chapter = ?,
-				 last_page_idx = ?,
-				 updated_at = CURRENT_TIMESTAMP
-			 WHERE user_id = ? AND novel_id = ?`,
-			[
-				article_id === null ? prev.last_article_id : article_id,
-				chapter.article_chapter,
-				page_idx === null ? (Number(prev.last_article_id) === article_id ? prev.last_page_idx : null) : page_idx,
-				user_id,
-				novel_id,
-			],
-		);
-		
-		res.json(200, { msg: 'ok' });
+		const readAt = new Date(Math.min(timestamp, Date.now()));
+		const outcome = await withTransaction(async trx => {
+			// Serialize both old and new clients, including the first progress write.
+			await trx('SELECT user_id FROM users WHERE user_id = ? FOR UPDATE', [user_id]);
+			const rows = await trx(
+				'SELECT last_article_id, last_article_chapter, last_page_idx, updated_at FROM user_reading_history WHERE user_id = ? AND novel_id = ? LIMIT 1 FOR UPDATE',
+				[user_id, novel_id]
+			);
+			const previous = rows[0];
+			if (suppliedTime != null && previous && Math.floor(readAt.getTime() / 1000) <= Math.floor(new Date(previous.updated_at).getTime() / 1000)) {
+				return {
+					ignored: true,
+					progress: {
+						last_article_id: previous.last_article_id, last_article_chapter: previous.last_article_chapter,
+						last_page_idx: previous.last_page_idx, last_read_time: previous.updated_at
+					}
+				};
+			}
+			if (!previous) {
+				await trx(
+					`INSERT INTO user_reading_history (user_id, novel_id, last_article_id, last_article_chapter, last_page_idx, updated_at)
+					 VALUES (?, ?, ?, ?, ?, ?)`,
+					[user_id, novel_id, article_id, chapter.article_chapter, page_idx, readAt]
+				);
+			} else {
+				const page = page_idx === null && Number(previous.last_article_id) === article_id
+					? previous.last_page_idx : page_idx;
+				await trx(
+					`UPDATE user_reading_history SET last_article_id = ?, last_article_chapter = ?, last_page_idx = ?, updated_at = ?
+					 WHERE user_id = ? AND novel_id = ?`,
+					[article_id, chapter.article_chapter, page, readAt, user_id, novel_id]
+				);
+			}
+			return {};
+		}, 'update-reading-progress');
+		res.json(200, { msg: 'ok', ...outcome });
 	} catch (e) {
 		console.log(e);
 		res.json(400, { msg: 'bad request' });

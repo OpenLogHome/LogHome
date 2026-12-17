@@ -25,9 +25,14 @@ function refreshChrome() {
 		i18n.t('nav.tab.library'),
 		i18n.t('nav.tab.community'),
 		i18n.t('nav.tab.writer'),
-		i18n.t('nav.tab.me')
+		i18n.t('nav.tab.me'),
+		i18n.t('nav.tab.shelf')
 	]
 	titles.forEach((text, index) => {
+		// #ifdef H5
+		const item = window.__uniConfig?.tabBar?.list?.[index]
+		if (item) item.text = text
+		// #endif
 		try {
 			uni.setTabBarItem({ index, text })
 		} catch (error) {}

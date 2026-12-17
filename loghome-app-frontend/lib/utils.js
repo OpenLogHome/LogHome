@@ -150,10 +150,13 @@ export function blendHexColors(bottomHex, topHex) {
  * 获取服务器时间，格式为yyyymmddhhmmss
  * @returns {Promise<string>} 格式化的服务器时间
  */
-export async function getServerTime() {
+export async function getServerTime(options = {}) {
     try {
         // 发送请求获取服务器时间
-        const response = await axios.get(Vue.prototype.$baseUrl + '/app/get_server_time');
+        const response = await axios.get(Vue.prototype.$baseUrl + '/app/get_server_time', {
+            loghomeIgnoreConnectivity: true,
+            ...options,
+        });
         
         // 如果请求成功并且返回了时间数据
         if (response.data) {

@@ -12,6 +12,11 @@ function load(file) {
   const exports = {},
     filename = path.join(root, file);
   let source = fs.readFileSync(filename, "utf8");
+  if (file.endsWith(".json")) {
+    const data = JSON.parse(source);
+    cache.set(file, data);
+    return data;
+  }
   if (file.endsWith(".vue"))
     source = compiler.parseComponent(source).script.content;
   const code = babel.transformSync(source, {
@@ -143,6 +148,32 @@ test("duplicate ids are repaired without renumbering first existing anchors", ()
   );
   assert.equal(result[0].id, 12);
   assert.notEqual(result[1].id, 12);
+
+  const leadingBlankSplit = plain(
+    codec.docToLegacyBlocks({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          attrs: { legacyId: 12 },
+          content: [{ type: "text", text: "　　" }],
+        },
+        {
+          type: "paragraph",
+          attrs: { legacyId: 12 },
+          content: [{ type: "text", text: "　　原段" }],
+        },
+        {
+          type: "paragraph",
+          attrs: { legacyId: 13 },
+          content: [{ type: "text", text: "下一段" }],
+        },
+      ],
+    })
+  );
+  assert.equal(leadingBlankSplit[1].id, 12);
+  assert.equal(leadingBlankSplit[2].id, 13);
+  assert.equal(leadingBlankSplit[0].id, 14);
 });
 test("writer times use Shanghai timezone regardless of host", () =>
   assert.equal(writerTime(new Date("2026-10-10T00:00:00Z")), "20261010080000"));
@@ -411,8 +442,10 @@ test("writer route renders on a server without crypto and defers editor imports 
     },
     beforeCreate() {
       this.$route = { params: { id: "7" } };
+      this.$t = (text) => text;
     },
   });
+  if (!Vue.prototype.$t) Vue.prototype.$t = (text) => text;
   const html = await createRenderer().renderToString(app);
   assert.match(html, /正在准备写作工作台/);
   assert.match(html, /writer-startup/);
@@ -641,5 +674,230 @@ test("saving and adopting author drafts preserve the separate published comparis
     content: f.session.article.content,
   });
   assert.equal(f.session.publishedSignature, published);
+  await f.session.close();
+});
+
+test("dropped response after server commit recovers automatically instead of self-conflicting", async () => {
+  const f = fixture({
+    reader: {
+      content_hash: "h0",
+      supports_conditional_save: true,
+      updated_at: "2026-12-05T00:29:00+08:00",
+    },
+  });
+  await f.session.open(10);
+  const post = f.api.post;
+  let attempts = 0;
+  f.api.post = async (name, body) => {
+    if (name !== "upload_article_writer") return post(name, body);
+    attempts += 1;
+    if (attempts === 1) {
+      // Simulate server committing 1142 chars before HTTP response drops.
+      f.writes.push({ name, body: plain(body) });
+      f.setRemote({
+        ...f.session.article,
+        title: body.title,
+        content: body.content,
+        content_hash: "h1",
+        create_time: body.create_time,
+        updated_at: "2026-12-05T00:32:00+08:00",
+        edit_session_id: body.edit_session_id,
+      });
+      throw new Error("Failed to fetch");
+    }
+    if (attempts === 2) {
+      // Simulate older backend that ignores base_writer.unacknowledged and returns 409.
+      f.writes.push({ name, body: plain(body) });
+      assert.equal(body.base_writer.unacknowledged.length, 1);
+      const error = new Error("云端内容已变化");
+      error.status = 409;
+      error.data = { code: "writer_revision_conflict" };
+      throw error;
+    }
+    await post(name, body);
+    assert.equal(body.base_writer.content_hash, "h1");
+    assert.equal(body.base_writer.unacknowledged, undefined);
+    return {
+      writer_snapshot: {
+        content_hash: "h2",
+        title: body.title,
+        create_time: body.create_time,
+        updated_at: "2026-12-05T00:32:05+08:00",
+      },
+    };
+  };
+
+  f.session.article.content = JSON.stringify([{ type: "text", value: "一二三四", id: 42 }]);
+  await assert.rejects(f.session.save(), /Failed to fetch/);
+  assert.equal(f.states.at(-1).status, "offline");
+
+  f.session.article.content = JSON.stringify([{ type: "text", value: "一二三四五六七八九", id: 42 }]);
+  await f.session.save();
+  assert.equal(f.states.at(-1).status, "synced");
+  assert.equal(f.session.baseWriter.content_hash, "h2");
+  assert.equal(f.session.article.updated_at, "2026-12-05T00:32:05+08:00");
+  await f.session.close();
+});
+
+test("unacknowledged upload tracking never masks a real conflict from another session", async () => {
+  const f = fixture({
+    reader: { content_hash: "h0", supports_conditional_save: true },
+  });
+  await f.session.open(10);
+  const post = f.api.post;
+  let attempts = 0;
+  f.api.post = async (name, body) => {
+    if (name !== "upload_article_writer") return post(name, body);
+    attempts += 1;
+    if (attempts === 1) throw new Error("Failed to fetch");
+    const error = new Error("云端内容已变化");
+    error.status = 409;
+    error.data = { code: "writer_revision_conflict" };
+    throw error;
+  };
+  f.session.article.title = "本机修改一";
+  await assert.rejects(f.session.save(), /Failed to fetch/);
+
+  f.setRemote({
+    ...f.session.article,
+    title: "其他设备修改",
+    content_hash: "other-hash",
+    edit_session_id: "mobile_session_999",
+  });
+  f.session.article.title = "本机修改二";
+  await assert.rejects(
+    f.session.save(),
+    (error) => error.remote && error.remote.title === "其他设备修改"
+  );
+  assert.equal(f.states.at(-1).status, "conflict");
+  await f.session.close();
+});
+
+test("WriterWorkspace throttles trailing edits during continuous typing and uses live local timestamp on conflict", async () => {
+  const workspace = load("components/write/WriterWorkspace.vue").default;
+  const origSetTimeout = global.setTimeout;
+  const origClearTimeout = global.clearTimeout;
+  const context = {
+    ...workspace.methods,
+    article: {
+      article_id: 48,
+      title: "第48章",
+      content: '[{"type":"text","value":"本地新正文","id":1}]',
+      updated_at: "2026-12-05T00:29:00+08:00",
+    },
+    session: {
+      writable: true,
+      saving: null,
+      baseline: "old-baseline",
+      async save() {
+        context.status = "pending";
+      },
+    },
+    loadingArticle: false,
+    saving: false,
+    realtime: null,
+    conflictOpen: false,
+    conflictLocal: {},
+    conflictRemote: {},
+    status: "pending",
+    stateDetail: "",
+    saveTimer: null,
+    saveMaxTimer: null,
+    lastEditAt: Date.now(),
+    dirtySince: Date.now(),
+  };
+
+  // Monkey-patch inside the loaded module via real timers check:
+  // 1) Active typing (lastEditAt = now) must NOT schedule 0ms immediate retry.
+  const start = Date.now();
+  await context.save(false);
+  assert.ok(context.saveTimer, "trailing edit schedules a debounced timer");
+  // Wait 50ms: if it were 0ms tight loop, a second save would have fired already.
+  let saveCalls = 0;
+  context.session.save = async () => {
+    saveCalls += 1;
+    context.status = "synced";
+  };
+  await new Promise((r) => origSetTimeout(r, 80));
+  assert.equal(saveCalls, 0, "active typing must remain debounced instead of firing at 0ms");
+  origClearTimeout(context.saveTimer);
+  origClearTimeout(context.saveMaxTimer);
+  context.saveTimer = null;
+  context.saveMaxTimer = null;
+
+  // 2) Slow upload where user stopped typing >= 800ms ago fires promptly.
+  context.lastEditAt = start - 1000;
+  context.dirtySince = start - 1000;
+  context.status = "pending";
+  context.session.save = async () => {
+    saveCalls += 1;
+    context.status = saveCalls === 1 ? "pending" : "synced";
+  };
+  await context.save(false);
+  await new Promise((r) => origSetTimeout(r, 40));
+  assert.equal(saveCalls, 2, "stale trailing edit after a slow upload saves immediately");
+  origClearTimeout(context.saveTimer);
+  origClearTimeout(context.saveMaxTimer);
+  context.saveTimer = null;
+  context.saveMaxTimer = null;
+
+  // 3) Conflict uses live edit timestamp for conflictLocal and blocks Ctrl+S while open.
+  const editAt = Date.now();
+  context.lastEditAt = editAt;
+  context.session.save = async () => {
+    const error = new Error("冲突");
+    error.remote = {
+      title: "第48章",
+      content: '[{"type":"text","value":"云端正文","id":1}]',
+      updated_at: "2026-12-05T00:32:00+08:00",
+    };
+    throw error;
+  };
+  await context.save(false);
+  assert.equal(context.conflictOpen, true);
+  assert.equal(context.conflictLocal.updatedAt, editAt);
+
+  let blockedSaves = 0;
+  context.session.save = async () => {
+    blockedSaves += 1;
+  };
+  context.catalogDragKey = () => false;
+  context.$refs = {};
+  context.keydown({
+    ctrlKey: true,
+    metaKey: false,
+    key: "s",
+    preventDefault() {},
+  });
+  context.online();
+  assert.equal(blockedSaves, 0, "Ctrl+S and online events must not save while conflict dialog is open");
+});
+
+test("acknowledgeSnapshot syncs baseline, baseWriter, and article metadata (e.g. after publish)", async () => {
+  const f = fixture({
+    reader: { content_hash: "h0", supports_conditional_save: true },
+  });
+  await f.session.open(10);
+  f.session.recordUnacknowledgedUpload({
+    signature: "stale",
+    title: "旧",
+    create_time: "20261205003100",
+  });
+  f.session.article.title = "发布后标题";
+  f.session.acknowledgeSnapshot(
+    { title: "发布后标题", content: f.session.article.content },
+    {
+      content_hash: "h-published",
+      title: "发布后标题",
+      create_time: "20261205003300",
+      updated_at: "2026-12-05T00:33:00+08:00",
+    }
+  );
+  assert.deepEqual(plain(f.session.baseWriter), {
+    content_hash: "h-published",
+    title: "发布后标题",
+  });
+  assert.equal(f.session.unacknowledgedUploads.length, 0);
+  assert.equal(f.session.article.updated_at, "2026-12-05T00:33:00+08:00");
   await f.session.close();
 });

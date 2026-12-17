@@ -4,5 +4,5 @@ process.env.HOST ||= '127.0.0.1';
 process.env.ALLOWED_PARENT_ORIGINS ||= 'null,http://localhost:8080,http://127.0.0.1:8080';
 process.env.TRUST_PROXY ||= '0';
 const {createArenaServer} = require('../server/index.cjs');
-const port = Number(process.env.PORT || 8789);
+const port = Number(process.env.PORT || 8791);
 createArenaServer().listen(port, process.env.HOST, () => console.log(`Log Arena debug: http://${process.env.HOST}:${port}${process.env.BASE_PATH || '/log-arena'}/`));

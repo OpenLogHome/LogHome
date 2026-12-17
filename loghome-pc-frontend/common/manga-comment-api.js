@@ -113,6 +113,7 @@ function toCommentViewModel(item, praiseTypeMap) {
 		praiseType,
 		articleId: Number(item.article_id) || 0,
 		paragraphId: item.cento ? Number(item.cento.paragraph_id) || 0 : 0,
+		paragraphLost: Boolean(item.cento && (Number(item.cento.paragraph_id) || 0) <= 0),
 		articleTitle: item.article_title || '',
 		excerpt: item.cento && item.cento.paragraph ? item.cento.paragraph : '',
 		replies: replies.map((reply) => toReplyViewModel(reply, namesByCommentId, item.author_id)),

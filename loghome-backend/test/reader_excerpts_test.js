@@ -17,7 +17,7 @@ async function main() {
     for (const condition of ['a.deleted = 0','a.is_draft = 0','n.deleted = 0','n.is_personal = 0','n.is_banned = 0']) assert(sql.includes(condition));
     if (path!== '/get_hot_novel_centos') assert.equal(params[1],7);
   }
-  const hot=test.calls.at(-1);assert(hot.sql.includes('GROUP BY cento_id'));assert.deepEqual(hot.params,[1,20]);
+  const hot=test.calls.at(-1);assert(hot.sql.includes('GROUP BY cento_id'));assert(hot.sql.includes('ac.is_delete IN (0, 2)'));assert(hot.sql.includes('CASE WHEN ac.is_delete = 0 THEN ac.article_cento_id END'));assert(hot.sql.includes('HAVING highlight_count > 0'));assert.deepEqual(hot.params,[1,20]);
   console.log('PASS registered auth/server identity, shared public scope and aggregated comment query');
 
   const before=test.calls.length;

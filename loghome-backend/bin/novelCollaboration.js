@@ -423,11 +423,13 @@ async function claimArticleEditLock({
 	userId,
 	sessionId,
 	ttlSeconds = DEFAULT_LOCK_TTL_SECONDS,
+	preserveOtherSession = false,
 }) {
 	await expireArticleEditLocks(articleId);
 
 	const activeLock = await getActiveArticleEditLock(articleId);
-	if (activeLock && Number(activeLock.user_id) !== Number(userId)) {
+	if (activeLock && (Number(activeLock.user_id) !== Number(userId) ||
+		(preserveOtherSession && activeLock.session_id !== sessionId))) {
 		return {
 			ok: false,
 			reason: 'locked_by_other',

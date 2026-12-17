@@ -100,6 +100,7 @@ export async function drainPendingWritingActivityReports(vm) {
                     vm.$baseUrl + '/essays/report_novel_writing_activity',
                     report,
                     {
+                        loghomeIgnoreConnectivity: true,
                         headers: {
                             'Content-Type': 'application/json',
                             Authorization: 'Bearer ' + token,

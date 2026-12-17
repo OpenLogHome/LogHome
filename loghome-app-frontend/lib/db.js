@@ -26,3 +26,20 @@ textCorrectionDB.version(1).stores({
 });
 
 export { articleDB, imgDB, writerArticleDB, textCorrectionDB };
+
+// Explicit downloads and unsynchronized data have their own lifecycle.
+const offlineDB = new Dexie('loghomeOffline');
+offlineDB.version(1).stores({
+  readerCatalogs: 'novel_id',
+  downloads: 'article_id, novel_id',
+  downloadImages: 'img_url',
+  readingProgress: '[user_id+novel_id], user_id',
+  writerCatalogs: '[user_id+novel_id], user_id',
+  writerSnapshots: '[user_id+article_id], user_id, novel_id',
+  writerDrafts: '[user_id+article_id], user_id, [user_id+novel_id], create_key'
+});
+offlineDB.version(2).stores({
+  readerDownloadJobs: 'novel_id, state'
+});
+
+export { offlineDB };

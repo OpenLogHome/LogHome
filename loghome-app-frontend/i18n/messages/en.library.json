@@ -56,6 +56,7 @@
       "offlineMode": "Offline mode"
     },
     "bookcase": {
+      "noFavorites": "You haven’t saved any favorites yet.",
       "tabs": {
         "favorites": "Favorites",
         "history": "History"
@@ -97,7 +98,16 @@
     "bookInCase": {
       "badgeManga": "Manga",
       "badgeWorld": "World",
-      "updateChapters": "{{count}} new chapters"
+      "updateChapters": "{{count}} new chapters",
+      "certification": {
+        "gold": "Champion",
+        "silver": "Runner-up",
+        "bronze": "Third place",
+        "green": "Participant",
+        "blue": "Certified honor",
+        "purple": "2025 HayCraft judge",
+        "ender": "2026 HayCraft judge"
+      }
     },
     "reportNovel": {
       "title": "Report this work",

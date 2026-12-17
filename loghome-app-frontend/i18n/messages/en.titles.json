@@ -76,6 +76,7 @@
 			},
 			"writers": {
 				"newEssay": "New Novel",
+				"exportNovel": "Export ebook",
 				"changeEssayInfo": "Edit Novel",
 				"sortArticles": "Reorder Chapters",
 				"chapterTimeMachine": "Chapter History",

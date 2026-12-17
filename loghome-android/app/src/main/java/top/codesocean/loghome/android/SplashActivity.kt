@@ -16,7 +16,6 @@ import kotlinx.coroutines.launch
 import top.codesocean.loghome.android.assets.AssetRepository
 import top.codesocean.loghome.android.databinding.ActivitySplashBinding
 import top.codesocean.loghome.android.ui.SystemUiHelper
-import top.codesocean.loghome.android.ui.SplashImageLoader
 
 class SplashActivity : AppCompatActivity() {
     private lateinit var binding: ActivitySplashBinding
@@ -35,19 +34,9 @@ class SplashActivity : AppCompatActivity() {
             insets
         }
         SystemUiHelper.applySystemBarStyle(window, binding.root, initialBackgroundColor)
-        loadSplashImage()
+        binding.splashArtwork.showForBackground(initialBackgroundColor, lifecycleScope)
 
         initializeApp()
-    }
-
-    private fun loadSplashImage() {
-        lifecycleScope.launch {
-            val bitmap = SplashImageLoader.decode(this@SplashActivity)
-
-            if (!isFinishing && !isDestroyed && bitmap != null) {
-                binding.splashImage.setImageBitmap(bitmap)
-            }
-        }
     }
 
     private fun initializeApp() {
