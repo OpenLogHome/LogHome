@@ -4,6 +4,7 @@ const express = require('express');
 const {createLabRegistry, validate} = require('../bin/lab');
 const {createRouter} = require('../routes/lab');
 const {createRegistry} = require('../bin/miniapps');
+const {register: registerAnnualReport} = require('../scripts/register-log-annual-report.cjs');
 const input = (id='log-defence') => ({id,miniappId:id,name:'测试入口',nameEn:'Test',icon:'/static/icons/lab.svg',description:'说明',descriptionEn:'Description',enabled:true,sortOrder:0});
 function memory() {
   const rows = new Map(), apps = new Map([['log-defence',{id:'log-defence',name:'原木保卫战',enabled:true}],['log-miniminecraft',{id:'log-miniminecraft',name:'原木方块世界',enabled:true}]]);
@@ -53,4 +54,26 @@ test('all lab maintenance methods require admin authentication while public cata
 test('deleting a referenced miniapp reports a reviewable dependency error',async()=>{
   const registry=createRegistry(async sql=>{if(sql.startsWith('SHOW COLUMNS'))return[{Field:'min_client_version'}];if(sql.startsWith('DELETE'))throw Object.assign(Error(),{code:'ER_ROW_IS_REFERENCED_2'});return{};});
   await assert.rejects(registry.remove('log-defence'),e=>e.status===409&&e.message.includes('实验室入口'));
+});
+
+test('annual report registration adds a local-debug lab entry without overwriting existing configuration',async()=>{
+  let app,entry;
+  const miniapps={all:async()=>[],save:async value=>{app=value;return value;}};
+  const lab={all:async()=>[],save:async value=>{entry=value;return value;}};
+  const result=await registerAnnualReport(miniapps,lab,{});
+  assert.equal(result.status,'registered');
+  assert.equal(app.id,'log-annual-report');
+  assert.equal(app.debugUrl,'http://127.0.0.1:8792/log-annual-report/');
+  assert.equal(entry.miniappId,app.id);
+  assert.equal(entry.enabled,true);
+
+  const configuredApp={...app,name:'运营配置名称'},configuredEntry={...entry,enabled:false};
+  const preserved=await registerAnnualReport(
+    {all:async()=>[configuredApp],save:async()=>{throw Error('must not overwrite miniapp');}},
+    {all:async()=>[configuredEntry],save:async()=>{throw Error('must not overwrite lab entry');}},
+    {},
+  );
+  assert.equal(preserved.status,'already-registered');
+  assert.equal(preserved.app,configuredApp);
+  assert.equal(preserved.entry,configuredEntry);
 });

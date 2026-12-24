@@ -28,6 +28,6 @@ npm test        # 服务端单元测试
 
 ## 注册与公告
 
-1. 小程序注册：主后端 `miniapps` 表（管理后台"小程序管理"或 `node scripts/register-log-annual-report.cjs`），debugUrl 指向本地 8792，productionUrl 指向 `https://miniapps.loghome.ink/log-annual-report/`。
+1. 注册并加入实验室：运行 `node loghome-backend/scripts/register-log-annual-report.cjs`，脚本会注册小程序并添加“原木年度报告”实验室入口；已有配置不会被覆盖。debugUrl 默认指向本地 8792，productionUrl 默认为 `https://miniapps.loghome.ink/log-annual-report/`。也可在管理后台分别通过“小程序管理”和“原木实验室管理”配置。
 2. 社区公告滚动：`library_roulous_chart` 表插入一条 `navigate_to = 'apps/miniapp?id=log-annual-report'` 的记录（社区页轮播点击后由通用容器打开）。
 3. 生产部署：ECS 上本目录 `npm ci && node start-all.js restart log-annual-report`（或随管理器整体重启），Caddy/frpc 已按 basePath 反代 miniapps.loghome.ink。
