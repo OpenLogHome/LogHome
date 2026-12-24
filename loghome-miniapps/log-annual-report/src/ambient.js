@@ -146,7 +146,10 @@ function makeSprite(size, innerStop) {
 }
 
 export function createAmbient(canvas, getContainer) {
-	const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+	const compact = window.innerWidth < 600 || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+	const dpr = Math.min(window.devicePixelRatio || 1, compact ? 1.25 : 1.75);
+	const frameInterval = compact ? 1000 / 30 : 0;
+	const ctx = canvas.getContext('2d');
 	const softSprite = makeSprite(64, 0.22);
 	const bokehSprite = makeSprite(96, 0.55);
 
@@ -163,9 +166,10 @@ export function createAmbient(canvas, getContainer) {
 	let lastT = 0;
 	let bursts = [];
 	let lastBurst = 0;
+	let dirty = true;
 
 	const particles = [];
-	const count = 48;
+	const count = compact ? 28 : 48;
 	for (let i = 0; i < count; i++) {
 		particles.push({
 			x: Math.random(),
@@ -191,6 +195,7 @@ export function createAmbient(canvas, getContainer) {
 		canvas.height = Math.round(ch * dpr);
 		canvas.style.width = cw + 'px';
 		canvas.style.height = ch + 'px';
+		dirty = true;
 	}
 
 	function spawnBurst(cx, cy, rgb) {
@@ -208,6 +213,7 @@ export function createAmbient(canvas, getContainer) {
 	function setMode(kind, accentHex) {
 		mode = MOODS[kind] ? kind : 'cover';
 		customAccent = hexToRgb(accentHex);
+		dirty = true;
 		const m = MOODS[mode];
 		if (m && m.fireworks && cw && ch) {
 			spawnBurst(0.26 + Math.random() * 0.48, 0.16 + Math.random() * 0.18, customAccent || m.accent);
@@ -223,8 +229,12 @@ export function createAmbient(canvas, getContainer) {
 
 	function render(t, reducedMotion) {
 		if (!canvas || !cw || !ch) return;
-		const dt = lastT ? Math.min(48, t - lastT) : 16;
+		const elapsed = lastT ? t - lastT : 16.67;
+		if (reducedMotion && lastT && !dirty) return;
+		if (!reducedMotion && frameInterval && lastT && elapsed < frameInterval - 1) return;
+		const dt = lastT ? Math.min(48, elapsed) : 16;
 		lastT = t;
+		dirty = false;
 		const step = reducedMotion ? 0 : dt / 16.67;
 
 		const mood = MOODS[mode] || MOODS.cover;
@@ -236,7 +246,6 @@ export function createAmbient(canvas, getContainer) {
 		lerpArr(curGlow, targetGlow, lerpRate);
 		lerpArr(curGlowPos, mood.glowPos, lerpRate);
 
-		const ctx = canvas.getContext('2d');
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		ctx.clearRect(0, 0, cw, ch);
 

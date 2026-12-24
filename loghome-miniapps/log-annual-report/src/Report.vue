@@ -44,10 +44,8 @@
 				'sc-' + page.kind,
 				'kb-' + (i % 4),
 				page.kind === 'peaktime' && r.peak_slot ? 'period-' + r.peak_slot.period : '',
-				sceneStateClass(i),
-				{ dragging: dragging && i === index }
-			]"
-			:style="sceneDragStyle(i)">
+				sceneStateClass(i)
+			]">
 
 			<!-- Plane 0: 全画幅手绘场景层（Ken Burns 缓慢推拉摇移） -->
 			<div class="scene-bg" :style="sceneBgStyle(page)" aria-hidden="true"></div>
@@ -97,7 +95,7 @@
 						<div class="prose-gap"></div>
 						<p class="prose-muted cine d3">{{ $t('report.journeyPass') }}</p>
 						<p class="prose-hero cine-zoom d4">
-							<span class="hero-inline">{{ display.days_registered || 0 }}</span>
+							<span class="hero-inline" v-once data-counter="days_registered">0</span>
 							<span class="hero-unit">{{ $t('report.dayUnit') }}</span>
 						</p>
 						<p class="prose-whisper cine d5">{{ $t('report.journeyRings', { n: yearsWithUs }) }}</p>
@@ -117,7 +115,7 @@
 					<div class="iso-track">
 						<div v-for="(b, bi) in isoCovers" :key="'iso-' + bi" class="iso-card"
 							:style="{ background: b.dominant_color || '#1f3647' }">
-							<img v-if="b.pic_url" :src="proxyAvatar(b.pic_url)" alt="" referrerpolicy="no-referrer" @error="$event.target.style.display='none'">
+							<img v-if="b.pic_url && !brokenCovers[b.pic_url]" :src="proxyAvatar(b.pic_url)" alt="" referrerpolicy="no-referrer" @error="coverError($event, b.pic_url)">
 							<span v-else>{{ (b.name || '木').slice(0, 1) }}</span>
 						</div>
 					</div>
@@ -126,11 +124,11 @@
 				<div class="reading-editorial">
 					<p class="ed-lead cine-left d1">{{ $t('report.readingLead') }}</p>
 					<p class="ed-giant cine-left d2">
-						<span class="giant-num">{{ display.books_touched || 0 }}</span>
+						<span class="giant-num" v-once data-counter="books_touched">0</span>
 						<span class="giant-unit">{{ $t('report.bookUnit') }}</span>
 					</p>
 					<p class="ed-detail cine-left d3">{{ $t('report.readingDurationLine', { time: fmtDuration(r.reading_seconds) }) }}</p>
-					<p class="ed-detail cine-left d4" v-if="r.chapters_read > 0">{{ $t('report.chaptersLine', { n: display.chapters_read || 0 }) }}</p>
+					<p class="ed-detail cine-left d4" v-if="r.chapters_read > 0">{{ $t('report.chaptersLine', { n: r.chapters_read }) }}</p>
 					<p class="ed-highlight cine-left d4" v-if="r.reading_percentile >= 50">{{ $t('report.beatReaders', { pct: r.reading_percentile }) }}</p>
 				</div>
 
@@ -162,7 +160,7 @@
 					<div v-for="(item, ci) in r.cover_wall.slice(0, 9)" :key="'bub-' + ci"
 						class="cover-bubble" :class="'b-' + ci"
 						:style="{ background: item.dominant_color || '#2a3d45' }">
-						<img v-if="item.pic_url" :src="proxyAvatar(item.pic_url)" alt="" referrerpolicy="no-referrer" @error="$event.target.style.display='none'">
+						<img v-if="item.pic_url && !brokenCovers[item.pic_url]" :src="proxyAvatar(item.pic_url)" alt="" referrerpolicy="no-referrer" @error="coverError($event, item.pic_url)">
 						<span v-else>{{ (item.name || '书').slice(0, 1) }}</span>
 					</div>
 				</div>
@@ -213,7 +211,7 @@
 							<p class="mid-book">《{{ r.late_night.latest.book_name || $t('report.unknownBook') }}》</p>
 						</div>
 					</template>
-					<p class="mid-count cine d4">{{ $t('report.latenightCount', { n: display.late_night_count || 0 }) }}</p>
+					<p class="mid-count cine d4">{{ $t('report.latenightCount', { n: r.late_night.count }) }}</p>
 				</div>
 			</div>
 
@@ -222,7 +220,7 @@
 				<div class="cento-header">
 					<p class="cento-lead cine d1">{{ $t('report.centoLead') }}</p>
 					<p class="cento-hero cine-zoom d2">
-						<span class="giant-num">{{ display.cento_count || 0 }}</span>
+						<span class="giant-num" v-once data-counter="cento_count">0</span>
 						<span class="giant-unit">{{ $t('report.centoUnit') }}</span>
 					</p>
 				</div>
@@ -243,11 +241,11 @@
 				<div class="manuscript-top">
 					<p class="ms-lead cine-left d1">{{ $t('report.writingLead') }}</p>
 					<p class="ms-giant cine-left d2">
-						<span class="amber-num">{{ fmtChars(display.total_chars || 0) }}</span>
+						<span class="amber-num" v-once data-counter="total_chars">0</span>
 						<span class="giant-unit">{{ $t('report.charUnit') }}</span>
 					</p>
 					<p class="ms-meta cine-left d3">
-						{{ $t('report.writingDaysLine', { days: display.active_days || 0, streak: display.longest_streak || 0 }) }}
+						{{ $t('report.writingDaysLine', { days: w.active_days, streak: w.longest_streak }) }}
 					</p>
 					<p class="ms-highlight cine-left d3" v-if="w.writing_percentile >= 50">
 						{{ $t('report.beatWriters', { pct: w.writing_percentile }) }}
@@ -312,19 +310,19 @@
 
 				<div class="echo-stagger">
 					<div class="echo-line left cine-left d2" v-if="c.likes_received > 0 || c.comments_made === 0">
-						<span class="echo-num warm">{{ display.likes_received || 0 }}</span>
+						<span class="echo-num warm" v-once data-counter="likes_received">0</span>
 						<span class="echo-txt">{{ $t('report.likesReceived') }}</span>
 					</div>
 					<div class="echo-line right cine-right d3" v-if="c.comments_made > 0">
-						<span class="echo-num">{{ display.comments_made || 0 }}</span>
+						<span class="echo-num" v-once data-counter="comments_made">0</span>
 						<span class="echo-txt">{{ $t('report.commentsMade') }}</span>
 					</div>
 					<div class="echo-line left cine-left d3" v-if="c.followers > 0">
-						<span class="echo-num">{{ display.followers || 0 }}</span>
+						<span class="echo-num" v-once data-counter="followers">0</span>
 						<span class="echo-txt">{{ $t('report.newFollowers') }}</span>
 					</div>
 					<div class="echo-line right cine-right d4" v-if="c.posts_made > 0">
-						<span class="echo-num">{{ display.posts_made || 0 }}</span>
+						<span class="echo-num" v-once data-counter="posts_made">0</span>
 						<span class="echo-txt">{{ $t('report.postsMade') }}</span>
 					</div>
 				</div>
@@ -343,12 +341,12 @@
 				<div class="forest-upper">
 					<p class="ed-lead cine d1">{{ $t('report.forestLead') }}</p>
 					<p class="forest-hero cine-zoom d2">
-						<span class="emerald-num">{{ display.tree_exp || 0 }}</span>
+						<span class="emerald-num" v-once data-counter="tree_exp">0</span>
 						<span class="giant-unit">{{ $t('report.expUnit') }}</span>
 					</p>
 
 					<div class="forest-streams cine d3">
-						<span v-if="f.harvest_count > 0">{{ $t('report.harvests', { n: display.harvest_count || 0 }) }}</span>
+						<span v-if="f.harvest_count > 0">{{ $t('report.harvests', { n: f.harvest_count }) }}</span>
 						<span v-if="f.redstone_earned > 0" class="ruby-line">◆ {{ $t('report.redstoneEarned', { n: fmtNum(f.redstone_earned) }) }}</span>
 						<span v-if="f.redstone_spent > 0" class="ruby-line dim">◇ {{ $t('report.redstoneSpent', { n: fmtNum(f.redstone_spent) }) }}</span>
 					</div>
@@ -365,7 +363,7 @@
 					<template v-if="f.steal.stolen_count > 0">
 						<p class="sec-lead cine d2">{{ $t('report.secretStealLead') }}</p>
 						<p class="sec-hero cine-zoom d3">
-							<span class="amber-num">{{ display.stolen_count || 0 }}</span>
+							<span class="amber-num" v-once data-counter="stolen_count">0</span>
 							<span class="giant-unit">{{ $t('report.secretStealUnit') }}</span>
 						</p>
 						<p class="sec-sub cine d3">{{ $t('report.secretStealSub', { exp: f.steal.stolen_exp }) }}</p>
@@ -389,7 +387,7 @@
 
 				<div class="book-float-stage scene-mid cine-zoom d2">
 					<div class="book-aura" :style="topBookGlowStyle" aria-hidden="true"></div>
-					<div class="book-artifact" :style="bookParallaxStyle">
+					<div class="book-artifact">
 						<div class="book-crease" aria-hidden="true"></div>
 						<img v-if="r.top_book.pic_url && !topBookCoverBroken" class="book-img" :src="proxyAvatar(r.top_book.pic_url)" alt=""
 							referrerpolicy="no-referrer" @error="topBookCoverBroken = true">
@@ -506,7 +504,6 @@ export default {
 			opening: false,
 			soundOn: true,
 			paused: false,
-			display: {},
 			shareCard: null,
 			shareBusy: false,
 			cardTheme: 'night',
@@ -514,10 +511,10 @@ export default {
 			cachedTopBookImg: null,
 			avatarBroken: false,
 			topBookCoverBroken: false,
+			brokenCovers: {},
 			touchY: null,
 			touchTime: 0,
 			dragging: false,
-			dragOffset: 0,
 			wheelLock: 0,
 			tweens: [],
 			raf: 0,
@@ -526,8 +523,6 @@ export default {
 			reducedMotion: false,
 			selectedMonth: -1,
 			calDetail: '',
-			ptrX: 0,
-			ptrY: 0,
 		};
 	},
 	computed: {
@@ -617,11 +612,6 @@ export default {
 			}
 			return list;
 		},
-		bookParallaxStyle() {
-			const rx = (-6 + this.ptrY * -10).toFixed(2);
-			const ry = (-14 + this.ptrX * 16).toFixed(2);
-			return { transform: `perspective(900px) rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(-3deg)` };
-		},
 		topBookGlowStyle() {
 			const c = this.r.top_book && this.r.top_book.dominant_color;
 			if (!c) return null;
@@ -684,6 +674,8 @@ export default {
 	},
 	mounted() {
 		this.reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+		this.counterNodes = new Map();
+		this.bookArtifact = this.$el.querySelector('.book-artifact');
 		this.preloadAssets();
 		this.ambient = createAmbient(this.$refs.ambient, () => this.$el);
 		this.ambient.resize();
@@ -709,6 +701,7 @@ export default {
 			} catch (e) {}
 			this.audio = null;
 		}
+		if (this.counterNodes) this.counterNodes.clear();
 	},
 	methods: {
 		preloadAssets() {
@@ -717,6 +710,7 @@ export default {
 				if (seen.has(rel)) return;
 				seen.add(rel);
 				const img = new Image();
+				img.decoding = 'async';
 				img.src = new URL(rel, document.baseURI).href;
 			});
 		},
@@ -725,13 +719,6 @@ export default {
 			const near = Math.abs(i - this.index) <= 1 || i === this.prevIndex;
 			if (i < this.index) return near ? 'is-behind' : 'is-behind is-far';
 			return near ? 'is-ahead' : 'is-ahead is-far';
-		},
-		sceneDragStyle(i) {
-			if (!this.dragging || i !== this.index || !this.dragOffset) return null;
-			const dy = this.dragOffset * 0.48;
-			const dz = -Math.abs(this.dragOffset) * 0.45;
-			const sc = (1 - Math.abs(this.dragOffset) * 0.0004).toFixed(4);
-			return { transform: `translate3d(0, ${dy.toFixed(1)}px, ${dz.toFixed(1)}px) scale(${sc})` };
 		},
 		sceneBgStyle(page) {
 			let rel = SCENE_ASSETS[page.kind] || SCENE_ASSETS.cover;
@@ -753,11 +740,16 @@ export default {
 			return null;
 		},
 		onRootPointer(e) {
-			if (this.reducedMotion || !this.$el) return;
+			if (this.reducedMotion || this.currentKind !== 'topbook' || e.pointerType === 'touch') return;
+			if (!this.bookArtifact || !this.bookArtifact.isConnected) this.bookArtifact = this.$el.querySelector('.book-artifact');
+			if (!this.bookArtifact) return;
 			const rect = this.$el.getBoundingClientRect();
 			if (!rect.width || !rect.height) return;
-			this.ptrX = (e.clientX - rect.left) / rect.width - 0.5;
-			this.ptrY = (e.clientY - rect.top) / rect.height - 0.5;
+			const px = (e.clientX - rect.left) / rect.width - 0.5;
+			const py = (e.clientY - rect.top) / rect.height - 0.5;
+			const rx = (-6 + py * -10).toFixed(2);
+			const ry = (-14 + px * 16).toFixed(2);
+			this.bookArtifact.style.transform = `perspective(900px) rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(-3deg)`;
 		},
 		boardName(b) {
 			const key = 'report.boards.' + b;
@@ -810,18 +802,26 @@ export default {
 			this.touchY = e.changedTouches[0].clientY;
 			this.touchTime = performance.now();
 			this.dragging = false;
-			this.dragOffset = 0;
+			this.dragScene = e.currentTarget.querySelector('.scene.is-active');
 		},
 		onTouchMove(e) {
 			if (this.touchY == null || !e.touches || !e.touches[0]) return;
 			e.preventDefault();
 			const dy = e.touches[0].clientY - this.touchY;
 			if (Math.abs(dy) < 5) return;
-			this.dragging = true;
+			if (!this.dragging) {
+				this.dragging = true;
+				if (this.dragScene) this.dragScene.classList.add('dragging');
+			}
 			const atStart = this.index === 0 && dy > 0;
 			const atEnd = (this.index === this.pages.length - 1 || !this.started) && dy < 0;
 			const damp = (atStart || atEnd) ? 0.16 : 0.45;
-			this.dragOffset = Math.max(-130, Math.min(130, dy * damp));
+			const offset = Math.max(-130, Math.min(130, dy * damp));
+			if (!this.dragScene) return;
+			const y = offset * 0.48;
+			const z = -Math.abs(offset) * 0.45;
+			const scale = (1 - Math.abs(offset) * 0.0004).toFixed(4);
+			this.dragScene.style.transform = `translate3d(0, ${y.toFixed(1)}px, ${z.toFixed(1)}px) scale(${scale})`;
 		},
 		onTouchEnd(e) {
 			if (this.touchY == null) return;
@@ -829,7 +829,11 @@ export default {
 			const dt = Math.max(1, performance.now() - this.touchTime);
 			this.touchY = null;
 			this.dragging = false;
-			this.dragOffset = 0;
+			if (this.dragScene) {
+				this.dragScene.classList.remove('dragging');
+				this.dragScene.style.transform = '';
+				this.dragScene = null;
+			}
 			const fast = Math.abs(dy) > 26 && dt < 240;
 			if (dy > 48 || (fast && dy > 0)) this.next();
 			else if (dy < -48 || (fast && dy < 0)) this.prev();
@@ -837,7 +841,11 @@ export default {
 		onTouchCancel() {
 			this.touchY = null;
 			this.dragging = false;
-			this.dragOffset = 0;
+			if (this.dragScene) {
+				this.dragScene.classList.remove('dragging');
+				this.dragScene.style.transform = '';
+				this.dragScene = null;
+			}
 		},
 		onWheel(e) {
 			e.preventDefault();
@@ -870,6 +878,15 @@ export default {
 			}
 		},
 		/* ---------- 数字滚动 ---------- */
+		setCounter(key, value) {
+			let nodes = this.counterNodes.get(key);
+			if (!nodes || !nodes.length || !nodes[0].isConnected) {
+				nodes = this.$el.querySelectorAll(`[data-counter="${key}"]`);
+				this.counterNodes.set(key, nodes);
+			}
+			const text = key === 'total_chars' ? this.fmtChars(value) : String(value);
+			for (const node of nodes) if (node.textContent !== text) node.textContent = text;
+		},
 		playPage(i) {
 			const page = this.pages[i];
 			if (!page) return;
@@ -880,24 +897,22 @@ export default {
 
 			const specs = {
 				journey: [['days_registered', this.report.user && this.report.user.days_registered ? this.report.user.days_registered : 0]],
-				reading: [['books_touched', this.r.books_touched], ['chapters_read', this.r.chapters_read]],
-				latenight: [['late_night_count', this.r.late_night.count]],
+				reading: [['books_touched', this.r.books_touched]],
 				cento: [['cento_count', this.r.centos.count]],
-				writing: [['total_chars', this.w.total_chars], ['active_days', this.w.active_days], ['longest_streak', this.w.longest_streak]],
+				writing: [['total_chars', this.w.total_chars]],
 				community: [['comments_made', this.c.comments_made], ['likes_received', this.c.likes_received], ['followers', this.c.followers], ['posts_made', this.c.posts_made]],
-				forest: [['tree_exp', this.f.tree_exp], ['harvest_count', this.f.harvest_count]],
+				forest: [['tree_exp', this.f.tree_exp]],
 				secret: [['stolen_count', this.f.steal.stolen_count]],
 			}[page.kind] || [];
 			const now = performance.now();
 			for (const [key, to] of specs) {
+				this.tweens = this.tweens.filter(t => t.key !== key);
 				if (this.reducedMotion) {
-					this.$set(this.display, key, to);
+					this.$nextTick(() => this.setCounter(key, to));
 					continue;
 				}
-				this.$set(this.display, key, 0);
-				this.tweens = this.tweens.filter(t => t.key !== key);
+				this.setCounter(key, 0);
 				if (to > 0) this.tweens.push({ key, from: 0, to, start: now + 240, dur: 1200 });
-				else this.$set(this.display, key, 0);
 			}
 		},
 		onResize() { if (this.ambient) this.ambient.resize(); },
@@ -910,7 +925,7 @@ export default {
 					if (now < tw.start) return true;
 					const p = Math.min(1, (now - tw.start) / tw.dur);
 					const eased = 1 - Math.pow(1 - p, 3);
-					this.$set(this.display, tw.key, Math.round(tw.from + (tw.to - tw.from) * eased));
+					this.setCounter(tw.key, Math.round(tw.from + (tw.to - tw.from) * eased));
 					return p < 1;
 				});
 			}
@@ -1037,6 +1052,15 @@ export default {
 		/* ---------- 年度四格海报 ---------- */
 		proxyAvatar(url) {
 			return new URL('api/avatar?url=' + encodeURIComponent(url), document.baseURI).href;
+		},
+		coverError(event, url) {
+			const img = event.target;
+			if (!img.dataset.retried) {
+				img.dataset.retried = '1';
+				setTimeout(() => { img.src = this.proxyAvatar(url) + '&retry=1'; }, 600);
+				return;
+			}
+			this.$set(this.brokenCovers, url, true);
 		},
 		loadImage(url) {
 			return new Promise(resolve => {
@@ -1336,7 +1360,6 @@ $sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Mi
 	height: 100%;
 	overflow: hidden !important;
 	transform-style: preserve-3d;
-	will-change: transform, opacity, filter;
 	transition:
 		opacity 0.86s cubic-bezier(0.16, 1, 0.3, 1),
 		transform 0.96s cubic-bezier(0.16, 1, 0.3, 1),
@@ -1371,6 +1394,8 @@ $sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Mi
 		transition: none;
 	}
 }
+.scene:not(.is-far) { will-change: transform, opacity, filter; }
+.scene.is-far { will-change: auto; }
 
 /* Plane 0: 全画幅背景插画 + 4 种交替 Ken Burns 镜头推拉摇移 */
 .scene-bg {
@@ -1380,8 +1405,8 @@ $sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Mi
 	background-position: center center;
 	background-repeat: no-repeat;
 	transform: scale(1.06);
-	will-change: transform;
 }
+.scene.is-active .scene-bg { will-change: transform; }
 .scene.is-active.kb-0 .scene-bg { animation: kbZoomIn 15s ease-out forwards; }
 .scene.is-active.kb-1 .scene-bg { animation: kbPanUp 15s ease-out forwards; }
 .scene.is-active.kb-2 .scene-bg { animation: kbPanLeft 15s ease-out forwards; }
@@ -1444,7 +1469,6 @@ $sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Mi
 .cine, .cine-left, .cine-right, .cine-zoom {
 	opacity: 0;
 	filter: blur(7px);
-	will-change: transform, opacity, filter;
 	transition:
 		opacity 0.78s ease,
 		filter 0.78s ease,
@@ -2456,6 +2480,7 @@ $sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Mi
 	box-shadow: -14px 24px 48px rgba(0, 0, 0, 0.62), 6px 2px 0 rgba(245, 238, 224, 0.22);
 	transition: transform 0.25s ease-out;
 	overflow: hidden;
+	transform: perspective(900px) rotateX(-6deg) rotateY(-14deg) rotateZ(-3deg);
 }
 .book-crease {
 	position: absolute;
@@ -2738,6 +2763,33 @@ $sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Mi
 .share-tip {
 	font-size: 11px;
 	color: rgba(190, 202, 214, 0.7);
+}
+
+/* 非当前场景只保留静止画面，避免后台动画与翻页争抢主线程。 */
+.scene:not(.is-active) .orb-circle,
+.scene:not(.is-active) .iso-track,
+.scene:not(.is-active) .cover-bubble {
+	animation-play-state: paused;
+}
+
+/* 移动端优先保证手势与切场帧率，保留景深位移但去掉全屏模糊和混合。 */
+@media (max-width: 600px), (pointer: coarse) {
+	.camera-flare { display: none; }
+	.scene {
+		transform-style: flat;
+		transition: opacity 0.68s cubic-bezier(0.16, 1, 0.3, 1), transform 0.76s cubic-bezier(0.16, 1, 0.3, 1);
+	}
+	.scene:not(.is-far) { will-change: transform, opacity; }
+	.scene.is-active, .scene.is-ahead, .scene.is-behind { filter: none; }
+	.scene-mid { transition: transform 0.72s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.64s ease; }
+	.cine, .cine-left, .cine-right, .cine-zoom {
+		filter: none !important;
+		transition: opacity 0.56s ease, transform 0.64s cubic-bezier(0.16, 1, 0.3, 1);
+	}
+	.sound-btn, .user-chip {
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
+	}
 }
 
 /* 减少动态偏好降级 */

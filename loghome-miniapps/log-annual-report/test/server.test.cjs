@@ -18,6 +18,15 @@ function request(port, route, options = {}) {
 		req.end();
 	});
 }
+function requestBuffer(port, route) {
+	return new Promise((resolve, reject) => {
+		http.get({host: '127.0.0.1', port, path: '/log-annual-report' + route}, res => {
+			const chunks = [];
+			res.on('data', c => chunks.push(c));
+			res.on('end', () => resolve({status: res.statusCode, type: res.headers['content-type'], body: Buffer.concat(chunks)}));
+		}).on('error', reject);
+	});
+}
 
 test('config health endpoint lists allowed parents', async () => {
 	const server = createReportServer({allowedParents: 'null,http://127.0.0.1:9104'});
@@ -82,10 +91,13 @@ test('report requires session, validates year, proxies and caches', async () => 
 	} finally { server.close(); }
 });
 
-test('avatar proxy restricts hosts and serves image bytes', async () => {
+test('avatar proxy restricts hosts, coalesces concurrent requests and caches image bytes', async () => {
+	let fetches = 0;
 	const server = createReportServer({
 		fetchAvatar: async target => {
+			fetches++;
 			assert.equal(target, 'http://storage.codesocean.top/image/1');
+			await new Promise(resolve => setImmediate(resolve));
 			return {type: 'image/jpeg', buf: Buffer.from([1, 2, 3])};
 		},
 	});
@@ -95,16 +107,31 @@ test('avatar proxy restricts hosts and serves image bytes', async () => {
 		assert.equal(evil.status, 403);
 		const missing = await request(port, '/api/avatar');
 		assert.equal(missing.status, 400);
-		const ok = await new Promise((resolve, reject) => {
-			http.get({host: '127.0.0.1', port, path: '/log-annual-report/api/avatar?url=' + encodeURIComponent('http://storage.codesocean.top/image/1')}, res => {
-				const chunks = [];
-				res.on('data', c => chunks.push(c));
-				res.on('end', () => resolve({status: res.statusCode, type: res.headers['content-type'], body: Buffer.concat(chunks)}));
-			}).on('error', reject);
-		});
-		assert.equal(ok.status, 200);
-		assert.equal(ok.type, 'image/jpeg');
-		assert.deepEqual([...ok.body], [1, 2, 3]);
+		const route = '/api/avatar?url=' + encodeURIComponent('http://storage.codesocean.top/image/1');
+		const concurrent = await Promise.all([requestBuffer(port, route), requestBuffer(port, route), requestBuffer(port, route)]);
+		const cached = await requestBuffer(port, route);
+		for (const response of [...concurrent, cached]) {
+			assert.equal(response.status, 200);
+			assert.equal(response.type, 'image/jpeg');
+			assert.deepEqual([...response.body], [1, 2, 3]);
+		}
+		assert.equal(fetches, 1);
+	} finally { server.close(); }
+});
+
+test('cover wall requests do not consume the login rate limit', async () => {
+	const server = createReportServer({
+		authorize: async () => ({id: 7, name: '测试居民', isAdmin: false, jwt: 'jwt-token'}),
+		fetchAvatar: async () => ({type: 'image/png', buf: Buffer.from([1])}),
+	});
+	const port = await listen(server);
+	try {
+		for (let i = 0; i < 35; i++) {
+			const response = await requestBuffer(port, '/api/avatar?url=' + encodeURIComponent('https://img.codesocean.top/image/' + i));
+			assert.equal(response.status, 200);
+		}
+		const session = await request(port, '/api/session', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({crossSiteToken: 'Ab12Cd34'})});
+		assert.equal(session.status, 200);
 	} finally { server.close(); }
 });
 

@@ -53,7 +53,7 @@ function createReportServer(options={}) {
   let current=target;
   for(let hop=0;hop<4;hop++){
    const u=checkAvatarUrl(current);
-   const response=await fetch(u,{redirect:'manual',signal:AbortSignal.timeout(10000)});
+   const response=await fetch(u,{redirect:'manual',signal:AbortSignal.timeout(20000)});
    if(response.status>=300&&response.status<400){
     const loc=response.headers.get('location');await response.body?.cancel();
     if(!loc)throw new HttpError(502,'头像重定向无效');
@@ -68,21 +68,25 @@ function createReportServer(options={}) {
   }
   throw new HttpError(502,'头像重定向过多');
  });
- const sessions=new Map(),tickets=new Map(),attempts=new Map(),reportCache=new Map();
+ const sessions=new Map(),tickets=new Map(),attempts=new Map(),mediaAttempts=new Map(),reportCache=new Map(),mediaCache=new Map(),mediaPending=new Map();
+ let mediaCacheBytes=0;
+ function allowRate(map,key,limit,now){let rate=map.get(key);if(!rate||rate.until<=now)rate={count:0,until:now+60000};rate.count++;map.set(key,rate);return rate.count<=limit;}
+ function rememberMedia(key,image){const previous=mediaCache.get(key);if(previous)mediaCacheBytes-=previous.buf.length;mediaCache.set(key,{...image,expires:Date.now()+3600000});mediaCacheBytes+=image.buf.length;while(mediaCache.size>60||mediaCacheBytes>64*1024*1024){const [oldestKey,oldest]=mediaCache.entries().next().value;mediaCache.delete(oldestKey);mediaCacheBytes-=oldest.buf.length;}}
+ function sendMedia(res,image){res.writeHead(200,{'Content-Type':image.type,'Cache-Control':'public, max-age=3600','X-Content-Type-Options':'nosniff'});res.end(image.buf);}
  const allowedParents=(options.allowedParents||process.env.ALLOWED_PARENT_ORIGINS||'null,https://m.loghome.ink,https://loghome.ink').split(',').map(x=>x.trim()).filter(Boolean);
  function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));}
  async function body(req){let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>64*1024)throw new HttpError(413,'Request too large');chunks.push(chunk);}try{const value=JSON.parse(Buffer.concat(chunks).toString());if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Expected object');return value;}catch{throw new HttpError(400,'Invalid JSON');}}
  function user(req){const token=(req.headers.authorization||'').replace(/^Bearer /,'');const session=sessions.get(token);if(!session||session.expires<Date.now()){sessions.delete(token);throw new HttpError(401,'登录已过期，请从原木重新打开');}return session;}
  const server=http.createServer(async(req,res)=>{
   try {
-   const now=Date.now();for(const[k,v]of sessions)if(v.expires<now)sessions.delete(k);for(const[k,v]of tickets)if(v<now)tickets.delete(k);for(const[k,v]of attempts)if(v.until<now)attempts.delete(k);for(const[k,v]of reportCache)if(v.expires<now)reportCache.delete(k);
+   const now=Date.now();for(const[k,v]of sessions)if(v.expires<now)sessions.delete(k);for(const[k,v]of tickets)if(v<now)tickets.delete(k);for(const[k,v]of attempts)if(v.until<now)attempts.delete(k);for(const[k,v]of mediaAttempts)if(v.until<now)mediaAttempts.delete(k);for(const[k,v]of reportCache)if(v.expires<now)reportCache.delete(k);for(const[k,v]of mediaCache)if(v.expires<now){mediaCache.delete(k);mediaCacheBytes-=v.buf.length;}
    const url=new URL(req.url,'http://localhost');
    if(basePath && url.pathname===basePath){res.writeHead(302,{Location:basePath+'/'});return res.end();}
    if(!url.pathname.startsWith(basePath+'/'))throw new HttpError(404,'Not found');
    const route=url.pathname.slice(basePath.length);
    if(route==='/api/config'&&req.method==='GET')return json(res,200,{allowedParents,app:'log-annual-report'});
    if(route==='/api/session'&&req.method==='POST') {
-    const proxyIp=req.headers['x-real-ip'];const key=process.env.TRUST_PROXY==='1'&&typeof proxyIp==='string'&&net.isIP(proxyIp)?proxyIp:req.socket.remoteAddress,rate=attempts.get(key)||{count:0,until:now+60000};rate.count++;attempts.set(key,rate);if(rate.count>30)throw new HttpError(429,'登录尝试过于频繁，请稍后再试');
+    const proxyIp=req.headers['x-real-ip'];const key=process.env.TRUST_PROXY==='1'&&typeof proxyIp==='string'&&net.isIP(proxyIp)?proxyIp:req.socket.remoteAddress;if(!allowRate(attempts,key,30,now))throw new HttpError(429,'登录尝试过于频繁，请稍后再试');
     const input=await body(req),ticket=input.crossSiteToken;
     if(typeof ticket!=='string'||!/^[a-zA-Z0-9]{8}$/.test(ticket))throw new HttpError(401,'Invalid LogHome ticket');
     const digest=crypto.createHash('sha256').update(ticket).digest('hex');if(tickets.has(digest))throw new HttpError(401,'Ticket already exchanged');tickets.set(digest,now+60000);
@@ -105,13 +109,20 @@ function createReportServer(options={}) {
     return json(res,200,data);
    }
    if(route==='/api/avatar'&&req.method==='GET') {
-    const proxyIp=req.headers['x-real-ip'];const key=process.env.TRUST_PROXY==='1'&&typeof proxyIp==='string'&&net.isIP(proxyIp)?proxyIp:req.socket.remoteAddress,rate=attempts.get(key)||{count:0,until:now+60000};rate.count++;attempts.set(key,rate);if(rate.count>30)throw new HttpError(429,'请求过于频繁，请稍后再试');
     const target=url.searchParams.get('url');
     if(!target)throw new HttpError(400,'缺少头像地址');
-    checkAvatarUrl(target);
-    const {type,buf}=await fetchAvatar(target);
-    res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=3600','X-Content-Type-Options':'nosniff'});
-    return res.end(buf);
+    const normalized=checkAvatarUrl(target).href,cached=mediaCache.get(normalized);
+    if(cached&&cached.expires>now)return sendMedia(res,cached);
+    let pending=mediaPending.get(normalized);
+    if(!pending){
+     const proxyIp=req.headers['x-real-ip'];const key=process.env.TRUST_PROXY==='1'&&typeof proxyIp==='string'&&net.isIP(proxyIp)?proxyIp:req.socket.remoteAddress;if(!allowRate(mediaAttempts,key,120,now))throw new HttpError(429,'图片请求过于频繁，请稍后再试');
+     pending=Promise.resolve().then(()=>fetchAvatar(normalized));mediaPending.set(normalized,pending);
+    }
+    try {
+     const image=await pending;
+     if(mediaPending.get(normalized)===pending){mediaPending.delete(normalized);rememberMedia(normalized,image);}
+     return sendMedia(res,image);
+    }catch(error){if(mediaPending.get(normalized)===pending)mediaPending.delete(normalized);throw error;}
    }
    if(route.startsWith('/api/'))throw new HttpError(404,'Not found');
    if(!['GET','HEAD'].includes(req.method))throw new HttpError(405,'Method not allowed');
