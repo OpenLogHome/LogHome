@@ -522,9 +522,13 @@ export default {
 		}).catch(() => {});
 
 		this.$watch(() => connection.status, status => {
-			if (status === 'online') flushReadingProgress(this.$baseUrl);
+			if (status === 'online') {
+				flushReadingProgress(this.$baseUrl);
+				this.checkPopupPoster(this.$route.path);
+			}
 			if (status !== 'offline') this.syncPendingWriterDrafts();
 		});
+		if (connection.status === 'online') this.checkPopupPoster(this.$route.path);
 		window.addEventListener('storage', this.handleOfflineSessionChange);
 		document.addEventListener('visibilitychange', this.syncPendingWriterDrafts);
 		this._offlineDraftSyncTimer = setInterval(this.syncPendingWriterDrafts, 45000);
