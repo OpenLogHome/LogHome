@@ -4,7 +4,7 @@ const express = require('express');
 const {createLabRegistry, validate} = require('../bin/lab');
 const {createRouter} = require('../routes/lab');
 const {createRegistry} = require('../bin/miniapps');
-const {register: registerAnnualReport} = require('../scripts/register-log-annual-report.cjs');
+const {register: registerAnnualReport, promote: promoteAnnualReport} = require('../scripts/register-log-annual-report.cjs');
 const input = (id='log-defence') => ({id,miniappId:id,name:'测试入口',nameEn:'Test',icon:'/static/icons/lab.svg',description:'说明',descriptionEn:'Description',enabled:true,sortOrder:0});
 function memory() {
   const rows = new Map(), apps = new Map([['log-defence',{id:'log-defence',name:'原木保卫战',enabled:true}],['log-miniminecraft',{id:'log-miniminecraft',name:'原木方块世界',enabled:true}]]);
@@ -76,4 +76,23 @@ test('annual report registration adds a local-debug lab entry without overwritin
   assert.equal(preserved.status,'already-registered');
   assert.equal(preserved.app,configuredApp);
   assert.equal(preserved.entry,configuredEntry);
+});
+
+test('annual report promotion adds the homepage tag and poster only once',async()=>{
+  const tags=[],posters=[];
+  const query=async(sql,params=[])=>{
+    if(sql.startsWith('SELECT tag_id FROM library_index_tags'))return [...tags];
+    if(sql.startsWith('INSERT INTO library_index_tags')){tags.push({tag_id:1,jump_url:params[3],name:params[0],icon:params[1],order:0});return{affectedRows:1};}
+    if(sql.startsWith('SELECT id FROM popup_posters'))return [...posters];
+    if(sql.startsWith('INSERT INTO popup_posters')){posters.push({id:1,page_url:params[0],image_url:params[1],target_url:params[2],start_time:params[3],end_time:params[4]});return{affectedRows:1};}
+    throw Error('Unexpected query');
+  };
+  assert.deepEqual(await promoteAnnualReport(query,{}),{tag:'added',poster:'added'});
+  assert.deepEqual(await promoteAnnualReport(query,{}),{tag:'already-configured',poster:'already-configured'});
+  assert.equal(tags.length,1);assert.equal(posters.length,1);
+  assert.equal(tags[0].jump_url,'/pages/apps/miniapp?id=log-annual-report');
+  assert.equal(posters[0].page_url,'/pages/library');
+  assert.equal(posters[0].target_url,tags[0].jump_url);
+  assert.equal(posters[0].image_url,'https://miniapps.loghome.ink/log-annual-report/assets/promotion-2026-v1.jpg');
+  assert.equal(posters[0].end_time,'2027-01-31 23:59:59');
 });

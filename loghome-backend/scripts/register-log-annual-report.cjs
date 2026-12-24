@@ -20,17 +20,51 @@ async function register(miniapps, lab, env = process.env) {
   });
   return {status: existing ? 'already-registered' : 'registered', app, entry};
 }
+async function promote(query, env = process.env) {
+  const baseUrl = (env.LOG_ANNUAL_REPORT_PRODUCTION_URL || 'https://miniapps.loghome.ink/log-annual-report/').replace(/\/$/, '');
+  const targetUrl = '/pages/apps/miniapp?id=log-annual-report';
+  const existingTags = await query('SELECT tag_id FROM library_index_tags WHERE jump_url = ?', [targetUrl]);
+  if (!existingTags.length) {
+    await query(
+      `INSERT INTO library_index_tags (tag_name, tag_icon, tag_color, jump_url, order_index, is_active, create_time, update_time)
+       VALUES (?, ?, ?, ?, 0, 1, NOW(), NOW())`,
+      ['原木年度报告', baseUrl + '/assets/promotion-icon.svg', '#E8A849', targetUrl],
+    );
+  }
+  const pageUrl = '/pages/library';
+  const imageUrl = baseUrl + '/assets/promotion-2026-v1.jpg';
+  const existingPosters = await query(
+    'SELECT id FROM popup_posters WHERE page_url = ? AND target_url = ? AND image_url = ?',
+    [pageUrl, targetUrl, imageUrl],
+  );
+  if (!existingPosters.length) {
+    await query(
+      `INSERT INTO popup_posters (page_url, image_url, target_url, start_time, end_time)
+       VALUES (?, ?, ?, ?, ?)`,
+      [
+        pageUrl, imageUrl, targetUrl,
+        env.LOG_ANNUAL_REPORT_PROMOTION_START || '2026-12-25 00:00:00',
+        env.LOG_ANNUAL_REPORT_PROMOTION_END || '2027-01-31 23:59:59',
+      ],
+    );
+  }
+  return {
+    tag: existingTags.length ? 'already-configured' : 'added',
+    poster: existingPosters.length ? 'already-configured' : 'added',
+  };
+}
 if (require.main === module) {
   const {query} = require('../sql');
   const {createRegistry} = require('../bin/miniapps');
   const {createLabRegistry} = require('../bin/lab');
   const miniapps = createRegistry(query);
-  register(miniapps, createLabRegistry(query, miniapps)).then(result => {
-    console.log(JSON.stringify(result));
+  register(miniapps, createLabRegistry(query, miniapps)).then(async result => {
+    const promotion = process.argv.includes('--promote') ? await promote(query) : undefined;
+    console.log(JSON.stringify({...result, promotion}));
     process.exit(0);
   }).catch(error => {
     console.error('注册失败：', error.status ? error.message : (error.code || '数据库操作失败'));
     process.exit(1);
   });
 }
-module.exports = {register};
+module.exports = {register, promote};
