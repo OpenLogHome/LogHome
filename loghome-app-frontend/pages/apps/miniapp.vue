@@ -1,6 +1,6 @@
 <template>
  <view class="miniapp-shell" v-dark>
-  <iframe v-if="frameUrl" v-show="!error" :key="frameKey" ref="miniappFrame" class="miniapp-frame" :src="frameUrl" :title="displayName" referrerpolicy="no-referrer"></iframe>
+  <iframe v-if="frameUrl" v-show="!error" :key="frameKey" ref="miniappFrame" class="miniapp-frame" :src="frameUrl" :title="displayName" referrerpolicy="no-referrer" allow="autoplay"></iframe>
   <view class="miniapp-capsule">
    <button class="capsule-button" :aria-label="$t('apps.miniapp.menuLabel')" @tap="showMenu"><view class="capsule-menu-icon" aria-hidden="true"><view class="capsule-dot"></view><view class="capsule-dot"></view><view class="capsule-dot"></view></view></button>
    <view class="capsule-divider"></view>

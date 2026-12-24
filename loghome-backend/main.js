@@ -129,6 +129,7 @@ app.use('/redstone', redstoneRouter);
 app.use('/avatar-frames', avatarFramesRouter);
 app.use('/popularity', popularityRouter);
 app.use('/miniapps', require('./routes/miniapps'));
+app.use('/annual-report', require('./routes/annualReport'));
 app.use('/lab', require('./routes/lab'));
 app.use('/tts', require('./routes/tts'));
 
